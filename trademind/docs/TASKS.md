@@ -58,6 +58,8 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T21 | Longer history, point-in-time universe, rolling periods | design first | code built (universe file support, `universe check`, `--by year`, gate condition 6, universe in the ledger); **next: the Nifty 100 membership file**, for owner review |
 | T22 | Strategy tests: one condition per negative test | small | todo |
 | T23 | Stock sessions ending at 15:14 (closing auction) | small | done (D37: no setting change, engine test added) |
+| T24 | Setup events, features and labels (learned filter, part 1) | design first | design written (`docs/design/T24-setup-events.md`), waiting for owner |
+| T25 | Walk-forward filter model (learned filter, part 2) | design first | todo, after T24 is approved |
 
 ---
 
@@ -176,3 +178,11 @@ Do not change strategy code or parameters; if a test exposes a mismatch with the
 ## T23 Stock sessions ending at 15:14 (closing auction) [small]
 
 Stock minute candles end at 15:14 from 2026-08-03 (DECISIONS findings). Find the cause, decide how the engine treats those sessions, and prove it with a test. No change to the core unless the owner agrees.
+
+## T24 Setup events, features and labels [design first]
+
+D36. Build the data for a learned filter: 1-minute history for the point-in-time Nifty 100 since 2016, every breakout event from loose detectors run through the normal engine, about 30 causal features per event, and labels from the simulated trade after costs. No ledger lines; nothing is judged here.
+
+## T25 Walk-forward filter model [design first]
+
+D36. Train a filter on T24's events, year by year on past data only, and test it on the following year. It passes only if the filtered events beat taking every event and stay above zero after costs in most years. Each filter tested is a hypothesis for Bonferroni.
