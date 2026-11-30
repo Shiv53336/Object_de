@@ -216,6 +216,7 @@ class ExitReason(StrEnum):
     TIME = "TIME"            # strategy's own time exit
     SQUAREOFF = "SQUAREOFF"  # global end-of-day exit
     RULE = "RULE"            # strategy-specific exit rule (swing only)
+    PERIOD_END = "PERIOD_END"  # swing: still open at the run's last session, closed at its close (D35)
 
 @dataclass(frozen=True)
 class Signal:
@@ -327,6 +328,18 @@ Example with a 1-minute base: the 5-minute bar 09:30 closes at 09:35, so a `5min
 - **Exit slippage**: sells fill at `price * (1 - slip)`, buys (short covers) at `price * (1 + slip)`.
 - Prices are not rounded to tick size in v1.
 
+### 5.2a Swing fills (daily bars, T18, D35)
+
+Swing instances (`timeframe: day`) run in their own daily simulator (`services/swing/`), not the minute engine above. On each session t, in this order:
+
+1. **Stop**: `open[t] <= stop` exits at `open[t]`, otherwise `low[t] <= stop` exits at `stop`. Reason `STOP`.
+2. **Marked exits**: a position marked on the previous close exits at `open[t]` with `RULE` or `TIME`. If step 1 also applies, `STOP` wins at the same open.
+3. **Pending entries** fill at `open[t] * (1 + slip)`, or are cancelled with `entry_through_stop` if `open[t] <= stop`. Stops apply from the entry day onward, including the entry day itself.
+4. **Signals** on the close of t are sized and checked (section 6) and queue an entry for `open[t+1]`.
+5. **Marks** for open positions: the strategy's own exit rules, on the close of t.
+
+A position still open at the run's last session is closed at that session's close with reason `PERIOD_END`, so a research run never reads a holdout bar. Open-price fills are stamped 09:15 IST of the fill day; intraday stop fills are stamped 15:30 IST (the minute is unknown from daily bars). Exit slippage as in 5.2.
+
 ### 5.3 Shadow accounts
 
 Each strategy **instance** has its own independent paper account. Instances never block each other, including two timeframes of the same strategy. Limits (section 6) are applied per instance.
@@ -373,6 +386,8 @@ Check order, first failure wins: `kill_switch`; `invalid_input` (non-finite or n
 
 `r_multiple` on the closed trade uses the actual entry fill, as defined in section 4.5.
 
+**Swing** (`timeframe: day`) uses its own block, `swing.risk`, with the same keys and meanings. Defaults (D35): 1R = Rs 1,000, `max_notional_inr` 500000, `max_open_positions` 5 across the whole swing portfolio, `max_trades_per_day` 3 (new entries per session), and the two per-day loss rules switched off (`max_consecutive_losses: 0` and `daily_loss_limit_r: null` mean off for swing only). Stocks trade in segment `EQ_DELIVERY`.
+
 Rejection reasons are a closed set (`RejectReason`); add new ones only with a spec change:
 `kill_switch`, `invalid_input`, `qty_too_small`, `zero_risk`, `max_trades_per_day`, `max_open_positions`, `position_exists`, `consecutive_losses`, `daily_loss_limit`, `no_next_bar`, `after_last_entry`, `entry_through_stop`, `entry_through_target`.
 
@@ -414,6 +429,8 @@ Test vectors (must pass to 4 decimal places):
 | FUT | 75 @ 24000 | 75 @ 24050 | 40.0000 | 901.8750 | 65.9486 | 3.6037 | 36.0000 | 19.7194 | 1067.1468 |
 | OPT | 75 @ 120 | 75 @ 150 | 40.0000 | 16.8750 | 7.1948 | 0.0203 | 0.2700 | 8.4987 | 72.8588 |
 | EQ_DELIVERY | 50 @ 2000 | 50 @ 2200 | 0.0000 | 210.0000 | 6.4470 | 0.2100 | 15.0000 | 1.1983 | 232.8553 |
+
+**Depository (DP) charge, `EQ_DELIVERY` only (D35):** Rs 13.50 plus 18% GST = **Rs 15.93** per sell order (one scrip, one day), from Zerodha's charges page; re-check with the other rates. It is reported as its own component `dp` and added to `total`, so the EQ_DELIVERY row above becomes `total = 248.7853` with `dp = 15.9300`. Intraday, futures and options have no DP charge.
 
 Note the futures row: one index lot costs about Rs 1,067 per round trip, roughly 14 index points. Any index setup must clear that before it earns anything.
 
@@ -458,6 +475,7 @@ Tables are SQLAlchemy Core definitions in `database/models.py`. Timestamps are s
 - `validation.holdout_start` in `settings.yaml` is a date. Data before it is **research**; data from it onward is **holdout**.
 - Normal backtests refuse to read holdout dates.
 - `trademind validate` (T05) is the only command that reads holdout data. Every use is written to `trials` with `data_split = holdout`.
+- A **hypothesis** in the ledger is (strategy id, version, timeframe, parameter hash, **universe**) (D35). The universe id is `config-<n>` for the symbols listed in `settings.yaml`, or the membership file's path plus the first 12 hex digits of its SHA-256. Ledger lines written before this change read as `config-12`. Testing the same rules on a different universe counts as a new hypothesis for Bonferroni.
 
 ### 9.3 Promotion gate (candidate to paper)
 
@@ -468,6 +486,7 @@ The gate is evaluated per strategy instance (strategy id, version, timeframe). A
 3. Research: `max_drawdown_r <= 15`.
 4. Holdout: `n_trades >= 30` and `expectancy_r > 0`.
 5. The holdout was evaluated at most twice for this strategy instance.
+6. Research, **stability across years** (D35): among calendar years with at least `validation.min_trades_per_year` (10) trades, the share with `expectancy_r > 0` is at least `validation.min_positive_year_share` (2/3). If no year has 10 trades, this condition fails. The report lists every year's trades and expectancy.
 
 ### 9.4 Paper to live gate
 

@@ -1,6 +1,6 @@
 # T21 Longer history, point-in-time universe, rolling periods: design (waiting for owner)
 
-Status: design only, written 2026-11-30. T18 depends on it (DECISIONS D34). No code until the owner answers the open questions at the end.
+Status: written 2026-11-30; all five open questions answered as recommended (DECISIONS D35). Approved for build. T18 depends on it (D34).
 
 ## Goal
 

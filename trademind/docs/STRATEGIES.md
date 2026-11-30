@@ -293,11 +293,11 @@ If both sides qualify on the same bar, the short (upside sweep) is taken; the on
 
 ---
 
-## Part D. Swing strategy (phase 7, daily bars). Draft; review with the owner before implementing.
+## Part D. Swing strategy (daily bars). v1 approved by the owner 2026-11-30 (D35).
 
 ### D.1 `swing_vcp` v1: volatility contraction pattern
 
-Scope: stocks. Segment `EQ_DELIVERY`. Long only. Runs once per session after the close; entries at the next session's open.
+Scope: stocks that are members of the swing universe on the signal day (T21: Nifty 100 as of each date). Segment `EQ_DELIVERY`. Long only. Runs once per session after the close; entries at the next session's open. Fills and run boundaries: PLAN 5.2a.
 
 Daily features (all use data up to and including day t): `sma50`, `sma150`, `sma200` of close; `high_252`, `low_252` (max high / min low of the last 252 sessions); `vol_sma50`.
 
@@ -349,6 +349,14 @@ Conditions:
 - Held `max_hold_days` sessions: exit at the next session's open. Reason `TIME`.
 
 No profit target in v1.
+
+**Clarifications** (owner-approved 2026-11-30, D35; part of v1, not a new version):
+
+- The `max_risk_pct` check uses `close[t]`. R on the trade is measured from the actual entry fill to the stop, as for every strategy (PLAN 4.5).
+- `max_hold_days` counts sessions held, with the entry day as 1. On the close of day `max_hold_days` the position is marked, and it exits at the next open with `TIME`.
+- The close-below-`sma50` rule is checked from the first close **after** the entry day.
+- At most one position or pending entry per symbol (`position_exists`).
+- If both exit marks apply on one close, the reason is `RULE`.
 
 ---
 

@@ -2,8 +2,8 @@
 
 Status: design only, written 2026-11-30 after the intraday research gate failed (DECISIONS D33).
 - **Answered (D34):** questions 1 and 2. Swing uses Kite day candles, and is tested on a point-in-time Nifty 100 universe from T21.
-- **Still open:** questions 3 to 6.
-- **Code waits** for the T21 design and for answers to questions 3 to 6.
+- **Answered (D35):** questions 3 to 6, as recommended. Question 4's reject reason reuses the existing `entry_through_stop`; only `PERIOD_END` is new.
+- **Approved for build.**
 
 ## Goal
 
