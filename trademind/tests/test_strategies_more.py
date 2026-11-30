@@ -233,4 +233,4 @@ def test_fhh_enters_late_and_squares_off(small_cfg: AppConfig, tmp_path) -> None
     rid = run_backtest(small_cfg, src, DAY, DAY, j, strategies=[FirstHalfHourMomentum("5minute")])
     (t,) = j.read_trades(rid).to_dict("records")
     assert t["entry_ts"].time() == time(15, 0) and t["exit_ts"].time() == time(15, 20)
-    assert t["exit_reason"] == "SQUAREOFF" and t["qty"] > 0 and t["qty"] % 75 == 0  # whole lots
+    assert t["exit_reason"] == "SQUAREOFF" and t["qty"] > 0 and t["qty"] % 65 == 0  # whole lots
