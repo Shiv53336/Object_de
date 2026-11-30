@@ -42,6 +42,12 @@ That's about **270 sessions (13 months) before the first possible signal**. The 
   - open, high and low within one tick;
   - volume within 1%;
   - close may differ, because NSE's official close is a weighted average of the last 30 minutes, not the last trade. The mismatch is reported, not failed.
+
+  **As built (2026-11-30), after the first run on real data:**
+  - **Complete sessions only:** a day is compared only if its 1-minute data runs to 15:29. Stock minute candles end at 15:14 from 2026-08-03, so a high or low made after 15:14 is missing from the aggregate.
+  - **Volume, one-sided:** daily volume was never below the 1-minute sum, but usually 0.5% to 3% above it, because the pre-open and closing sessions aren't in minute candles. The check fails only if daily volume is more than 1% *below* the sum.
+  - **Prices, by share:** open, high and low agreed within a tick on over 99% of complete days. They fail only on more than 2% of days.
+  - **Result:** all 11 symbols with both stores pass.
 - **This departs from D2** ("every timeframe derived from 1-minute"). It needs the owner's approval (open question 1).
 
 **Corporate actions.** Kite's day candles are **already adjusted**. Checked 2026-11-30: there is no jump at RELIANCE's 1:1 bonuses on 2017-09-07 and 2024-10-28, or at ITC's 2016 bonus. So `config/corporate_actions.yaml` entries must **not** be applied to the day store, because that would adjust twice. The jump check still runs, and any flagged jump is investigated, not auto-adjusted.

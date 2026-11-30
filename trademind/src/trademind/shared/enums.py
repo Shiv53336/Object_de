@@ -19,6 +19,7 @@ class ExitReason(StrEnum):
     TIME = "TIME"
     SQUAREOFF = "SQUAREOFF"
     RULE = "RULE"
+    PERIOD_END = "PERIOD_END"  # swing: open at the run's last session, closed at its close (PLAN 5.2a)
 
 
 class ExecutionMode(StrEnum):

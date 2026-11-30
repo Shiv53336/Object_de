@@ -58,6 +58,7 @@ class CostBreakdown:
     stamp: float
     gst: float
     total: float
+    dp: float = 0.0  # depository charge, EQ_DELIVERY sells only (PLAN 7)
 
 
 @dataclass(slots=True)

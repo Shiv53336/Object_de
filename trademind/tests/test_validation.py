@@ -29,9 +29,12 @@ def test_bootstrap_lower_bound_properties() -> None:
     assert np.isnan(bootstrap_lower_bound(np.array([]), 0.95, 100, 7))
 
 
-def _gate(cfg: AppConfig, research, holdout, k=1, evals=1):
+def _gate(cfg: AppConfig, research, holdout, k=1, evals=1, years=None):
     v = cfg.settings.validation.model_copy(update={"bootstrap_resamples": 2000})
-    rep = evaluate_gate(np.asarray(research, float), np.asarray(holdout, float), k, evals, v)
+    n = len(research)
+    years = np.asarray(years if years is not None else [2020 + 3 * i // n for i in range(n)])  # 3 years
+    rep = evaluate_gate(np.asarray(research, float), np.asarray(holdout, float), k, evals, v,
+                        research_years=years)
     return rep, {c.name: c.passed for c in rep["checks"]}
 
 
@@ -49,11 +52,30 @@ def test_bonferroni_uses_trial_count(cfg: AppConfig) -> None:
     assert rep["confidence"] == pytest.approx(1 - 0.05 / 50)
 
 
+def test_year_stability_needs_two_thirds_of_counted_years(cfg: AppConfig) -> None:
+    good, bad = [1.0, -0.5] * 10, [-0.5, 0.2] * 10        # 20 trades a year each
+    two_of_three = good + good + bad
+    years = [2020] * 20 + [2021] * 20 + [2022] * 20
+    _, passed = _gate(cfg, two_of_three * 4, GOOD_HOLDOUT, years=years * 4)
+    assert passed["research_year_stability"]
+    one_of_two = good + bad
+    _, passed = _gate(cfg, one_of_two * 4, GOOD_HOLDOUT, years=([2020] * 20 + [2021] * 20) * 4)
+    assert not passed["research_year_stability"]
+
+
+def test_year_stability_ignores_thin_years_and_fails_with_none_counted(cfg: AppConfig) -> None:
+    research = [1.0, -0.5] * 100 + [-1.0] * 9                # 2029 has 9 trades: not counted
+    _, passed = _gate(cfg, research, GOOD_HOLDOUT, years=[2020] * 100 + [2021] * 100 + [2029] * 9)
+    assert passed["research_year_stability"]
+    _, passed = _gate(cfg, GOOD_RESEARCH, GOOD_HOLDOUT, years=list(range(2000, 2200)))  # 1 a year
+    assert not passed["research_year_stability"]
+
+
 @pytest.mark.parametrize(
     "research,holdout,k,evals,failing",
     [
         ([1.0, -0.5] * 40, GOOD_HOLDOUT, 1, 1, "research_trades"),
-        ([0.3, -0.3] * 100, GOOD_HOLDOUT, 1, 1, "research_expectancy_lower_bound_r"),
+        ([0.35, -0.3] * 100, GOOD_HOLDOUT, 1, 1, "research_expectancy_lower_bound_r"),
         ([-1.0] * 20 + [1.0, -0.5] * 100 + [3.0] * 10, GOOD_HOLDOUT, 1, 1, "research_max_drawdown_r"),
         (GOOD_RESEARCH, [1.0, -0.5] * 10, 1, 1, "holdout_trades_and_expectancy_r"),
         (GOOD_RESEARCH, [-0.5, 0.2] * 20, 1, 1, "holdout_trades_and_expectancy_r"),

@@ -6,6 +6,7 @@ import hashlib
 import os
 from dataclasses import dataclass
 from datetime import date, time
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from trademind.shared.exceptions import ConfigError
 
 CONFIG_FILES = ("settings.yaml", "costs.yaml", "strategies.yaml")
 OPTIONAL_CONFIG_FILES = ("corporate_actions.yaml",)
+UNIVERSE_DIR = "universe"  # membership files (T21); part of the config hash
 
 
 class StrictModel(BaseModel):
@@ -126,6 +128,16 @@ class ValidationConfig(StrictModel):
     min_holdout_trades: int = 30
     max_holdout_evals: int = 2
     min_session_coverage: float = Field(default=0.9, gt=0, le=1)
+    min_trades_per_year: int = Field(default=10, ge=1)  # gate condition 6 (PLAN 9.3, D35)
+    min_positive_year_share: Fraction = Fraction(2, 3)
+
+    @field_validator("min_positive_year_share", mode="before")
+    @classmethod
+    def _fraction(cls, v: Any) -> Fraction:
+        f = Fraction(str(v))
+        if not 0 < f <= 1:
+            raise ValueError("min_positive_year_share must be in (0, 1], e.g. \"2/3\"")
+        return f
 
     @model_validator(mode="after")
     def _window(self) -> ValidationConfig:
@@ -176,6 +188,48 @@ class ExecutionConfig(StrictModel):
         return v
 
 
+class SwingRiskConfig(StrictModel):
+    """PLAN 6, swing block: the same keys as `risk`; 0 and null switch the per-day loss rules off."""
+
+    risk_per_trade_inr: float = Field(gt=0)
+    max_notional_inr: float = Field(gt=0)
+    max_trades_per_day: int = Field(ge=1)
+    max_open_positions: int = Field(ge=1)
+    max_consecutive_losses: int = Field(default=0, ge=0)
+    daily_loss_limit_r: float | None = Field(default=None, lt=0)
+    kill_switch: bool = False
+
+    def as_risk_config(self) -> RiskConfig:
+        """The intraday RiskEngine's config with the switched-off rules set out of reach."""
+        return RiskConfig(
+            risk_per_trade_inr=self.risk_per_trade_inr,
+            max_notional_inr=self.max_notional_inr,
+            max_trades_per_day=self.max_trades_per_day,
+            max_open_positions=self.max_open_positions,
+            max_consecutive_losses=self.max_consecutive_losses or 10**9,
+            daily_loss_limit_r=self.daily_loss_limit_r if self.daily_loss_limit_r is not None else -1e18,
+            kill_switch=self.kill_switch,
+        )
+
+
+class SwingConfig(StrictModel):
+    """Daily-bar swing engine (T18, PLAN 5.2a). `universe` is `config` (the stocks above) or a
+    membership file under the config directory (T21)."""
+
+    universe: str = "config"
+    interval: str = "day"
+    warmup_days: int = Field(default=500, ge=0)  # calendar days of history before the start date
+    regime_symbol: str = "NIFTY 50"
+    risk: SwingRiskConfig
+
+    @field_validator("interval")
+    @classmethod
+    def _day(cls, v: str) -> str:
+        if v != "day":
+            raise ValueError("swing.interval must be day")
+        return v
+
+
 class Settings(StrictModel):
     timezone: str = "Asia/Kolkata"
     session: SessionConfig
@@ -188,6 +242,7 @@ class Settings(StrictModel):
     validation: ValidationConfig
     execution: ExecutionConfig = ExecutionConfig()
     research: ResearchConfig = ResearchConfig()
+    swing: SwingConfig | None = None
 
     @model_validator(mode="after")
     def _market_in_universe(self) -> Settings:
@@ -210,6 +265,7 @@ class SegmentCost(StrictModel):
     txn: float = 0.0
     sebi_per_crore: float = 10.0
     stamp_buy: float = 0.0
+    dp_per_sell_order: float = Field(default=0.0, ge=0)  # depository charge incl. GST (PLAN 7)
 
 
 class CostsConfig(StrictModel):
@@ -242,12 +298,27 @@ class StrategyInstanceConfig(StrictModel):
         return f"{self.id}@{self.timeframe}"
 
 
+class SwingInstanceConfig(StrictModel):
+    id: str
+    enabled: bool = True
+    params: dict[str, Any] = {}
+
+    @property
+    def timeframe(self) -> str:
+        return "day"
+
+    @property
+    def instance_id(self) -> str:
+        return f"{self.id}@day"
+
+
 class StrategiesConfig(StrictModel):
     instances: list[StrategyInstanceConfig] = []
+    swing: list[SwingInstanceConfig] = []
 
     @model_validator(mode="after")
     def _unique(self) -> StrategiesConfig:
-        ids = [i.instance_id for i in self.instances]
+        ids = [i.instance_id for i in self.instances] + [i.instance_id for i in self.swing]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate strategy instance (same id and timeframe)")
         return self
@@ -305,7 +376,9 @@ def load_config(config_dir: str | Path | None = None) -> AppConfig:
 def config_hash(config_dir: str | Path) -> str:
     h = hashlib.sha256()
     present = [n for n in OPTIONAL_CONFIG_FILES if (Path(config_dir) / n).exists()]
-    for name in (*CONFIG_FILES, *present):
+    udir = Path(config_dir) / UNIVERSE_DIR
+    members = sorted(f"{UNIVERSE_DIR}/{p.name}" for p in udir.glob("*.csv")) if udir.is_dir() else []
+    for name in (*CONFIG_FILES, *present, *members):
         # Line endings normalised, so a Windows checkout hashes like the server's.
         h.update((Path(config_dir) / name).read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()

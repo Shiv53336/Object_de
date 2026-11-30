@@ -12,7 +12,7 @@ from trademind.database.journal import Journal, params_hash
 from trademind.services.backtesting.dataset import SymbolData, prepare_symbol
 from trademind.services.backtesting.session import EngineSession
 from trademind.services.instrument_registry.registry import build_instruments
-from trademind.services.learning.ledger import Hypothesis, ResearchLedger, ledger_dir
+from trademind.services.learning.ledger import Hypothesis, ResearchLedger, config_universe_id, ledger_dir
 from trademind.services.market_data.source import DataSource
 from trademind.services.paper_broker.broker import PaperBroker
 from trademind.services.risk_engine.engine import RiskEngine
@@ -127,7 +127,7 @@ def run_backtest(
             params = x.params.model_dump(mode="json")
             if data_split == "research":
                 ledger.record_hypothesis(
-                    Hypothesis(x.id, x.version, x.timeframe, params_hash(params)),
+                    Hypothesis(x.id, x.version, x.timeframe, params_hash(params), config_universe_id(cfg)),
                     run_id=run_id, period_start=start, period_end=end, source=source_name,
                 )
             journal.log_trial(

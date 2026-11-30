@@ -162,6 +162,27 @@ The whole day is logged in `data\logs\YYYY-MM-DD.log`.
 
 **Pass:** 10 market days in a row with READY, a `done` run and PASS. Then move to the server (`OPERATIONS.md`).
 
+## Swing (T18, T21): daily bars
+
+Swing runs on Kite's daily candles, which are already adjusted for splits and bonuses. Never add their corporate actions to `config/corporate_actions.yaml` (D34).
+
+```powershell
+trademind data download --interval day --start 2009-01-01 --end <yesterday>
+trademind data validate --interval day --symbol all --start 2009-01-01 --end <yesterday>
+trademind data crosscheck --start 2024-11-01 --end <yesterday>     # day candles vs 1-minute data
+trademind universe check --start 2010-01-01 --end <yesterday>      # once swing.universe is the membership file
+```
+
+**After a new split or bonus**, download that symbol's day candles again with `--replace`. Kite re-adjusts its whole history.
+
+**Research and holdout:**
+```powershell
+trademind backtest --source parquet --instances swing_vcp@day --start 2010-01-01 --end 2026-04-30 --by year
+trademind validate --instance swing_vcp@day --source parquet
+```
+
+**Don't run swing research until `swing.universe` points at the reviewed Nifty 100 membership file.** Each research run on real data records a hypothesis for its universe, and the Bonferroni count includes it.
+
 ## When something fails
 
 | Symptom | Likely cause | Fix |
