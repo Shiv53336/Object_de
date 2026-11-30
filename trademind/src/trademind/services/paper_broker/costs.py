@@ -25,8 +25,9 @@ def compute_costs(
     sebi = (buy_value + sell_value) * sc.sebi_per_crore / 1e7
     stamp = buy_value * sc.stamp_buy
     gst = costs.gst * (brokerage + sebi + txn)
-    total = brokerage + stt + txn + sebi + stamp + gst
-    return CostBreakdown(brokerage, stt, txn, sebi, stamp, gst, total)
+    dp = sc.dp_per_sell_order if sell_value > 0 else 0.0
+    total = brokerage + stt + txn + sebi + stamp + gst + dp
+    return CostBreakdown(brokerage, stt, txn, sebi, stamp, gst, total, dp)
 
 
 def slippage_fraction(segment: Segment, costs: CostsConfig) -> float:

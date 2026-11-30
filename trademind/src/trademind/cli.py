@@ -41,6 +41,7 @@ from trademind.services.learning.ledger import (
     Hypothesis,
     LedgerError,
     ResearchLedger,
+    config_universe_id,
     ledger_dir,
 )
 from trademind.services.learning.metrics import scoreboard, to_markdown
@@ -52,6 +53,11 @@ from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
 from trademind.services.strategy_engine.registry import available, build_instances
+from trademind.services.strategy_engine.swing import build_swing_instances
+from trademind.services.strategy_engine.swing.base import available_swing
+from trademind.services.swing.data import crosscheck, validate_daily
+from trademind.services.swing.runner import run_swing_backtest
+from trademind.services.swing.universe import load_universe, size_problems
 from trademind.shared.clock import IST, at
 from trademind.shared.config import AppConfig, config_hash, load_config, runtime_paths
 from trademind.shared.dotenv import load_env_file
@@ -62,10 +68,12 @@ from trademind.shared.power import keep_awake, on_battery
 log = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="TRADEMIND (paper trading only)")
 data_app = typer.Typer(no_args_is_help=True, help="Market data tools")
+universe_app = typer.Typer(no_args_is_help=True, help="Swing universe membership (T21)")
 paper_app = typer.Typer(no_args_is_help=True, help="Live paper trading (simulated fills only)")
 db_app = typer.Typer(help="Journal database (T06)", no_args_is_help=True)
 research_app = typer.Typer(no_args_is_help=True, help="AI research notes (advisory only)")
 app.add_typer(data_app, name="data")
+app.add_typer(universe_app, name="universe")
 app.add_typer(paper_app, name="paper")
 app.add_typer(db_app, name="db")
 app.add_typer(research_app, name="research")
@@ -138,6 +146,31 @@ def _source(cfg: AppConfig, name: str, seed: int, csv_root: Path | None) -> Data
     raise typer.BadParameter(f"unknown source {name!r}")
 
 
+def _day_source(name: str, csv_root: Path | None) -> DataSource:
+    """Daily bars for swing. Kite day candles are already adjusted, so no corporate actions (D34)."""
+    if name == "parquet":
+        return ParquetStore(runtime_paths().bars_dir)
+    if name == "csv":
+        if csv_root is None:
+            raise typer.BadParameter("--csv-root is required for --source csv")
+        return CsvSource(csv_root)
+    if name == "kite":
+        _, _, gateway, directory = _kite(_now().date())
+        return KiteSource(gateway, directory)
+    raise typer.BadParameter(f"swing needs real daily data: --source parquet, csv or kite (got {name!r})")
+
+
+def _is_swing(only: set[str] | None) -> bool:
+    """True if every selected instance runs on daily bars; refuses a mix (T18)."""
+    if not only:
+        return False
+    day = {x for x in only if x.endswith("@day")}
+    if day and day != only:
+        typer.echo("error: daily (@day) and intraday instances cannot run in one backtest", err=True)
+        raise typer.Exit(2)
+    return bool(day)
+
+
 @app.callback()
 def _main(log_level: Annotated[str, typer.Option(help="Log level")] = "WARNING") -> None:
     load_env_file(Path(os.environ.get("TRADEMIND_ENV_FILE", ".env")))
@@ -160,6 +193,11 @@ def strategies() -> None:
         state = "enabled" if ic.enabled else "disabled"
         mark = "" if ic.id in impl else " (not implemented)"
         typer.echo(f"  {ic.instance_id:40s} {state}{mark}")
+    swing_impl = set(available_swing())
+    for sc in cfg.strategies.swing:
+        state = "enabled" if sc.enabled else "disabled"
+        mark = "" if sc.id in swing_impl else " (not implemented)"
+        typer.echo(f"  {sc.instance_id:40s} {state}{mark}")
 
 
 @app.command()
@@ -187,17 +225,21 @@ def backtest(
             typer.echo(f"  {k}/{n} sessions ({day})", err=True)
 
     try:
-        run_id = run_backtest(
-            cfg,
-            _source(cfg, source, seed, csv_root),
-            _date(start),
-            _date(end),
-            journal,
-            data_split=split,
-            only=only,
-            source_name=source,
-            progress=progress,
-        )
+        if _is_swing(only):
+            run_id = run_swing_backtest(cfg, _day_source(source, csv_root), _date(start), _date(end), journal,
+                                        data_split=split, only=only, source_name=source, progress=progress)
+        else:
+            run_id = run_backtest(
+                cfg,
+                _source(cfg, source, seed, csv_root),
+                _date(start),
+                _date(end),
+                journal,
+                data_split=split,
+                only=only,
+                source_name=source,
+                progress=progress,
+            )
     except TrademindError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
@@ -230,12 +272,18 @@ def validate(
         refuse("the holdout needs real market data: pass --source parquet (or csv, kite)")
     if first < window[0] or last > window[1] or first > last:
         refuse(f"holdout sessions must lie within the fixed window {window[0]}..{window[1]}")
+    swing = instance.endswith("@day")
     try:
-        (strat,) = build_instances(cfg.strategies, {instance})
+        if swing:
+            (strat,) = build_swing_instances(cfg.strategies.swing, {instance})
+            universe_id = load_universe(cfg).id
+        else:
+            (strat,) = build_instances(cfg.strategies, {instance})
+            universe_id = config_universe_id(cfg)
     except TrademindError as exc:
         refuse(str(exc))
     hyp = Hypothesis(strat.id, strat.version, strat.timeframe,
-                     params_hash(strat.params.model_dump(mode="json")))
+                     params_hash(strat.params.model_dump(mode="json")), universe_id)
     ledger = ResearchLedger(ledger_dir(cfg))
     try:
         if ledger.uncommitted():
@@ -262,17 +310,23 @@ def validate(
         refuse(f"research run {research['run_id']} simulated only {covered:.0%} of the weekdays in its "
                f"period (need {v.min_session_coverage:.0%}); download the missing data and rerun it")
 
-    data = _source(cfg, source, 7, csv_root)
-    market = cfg.settings.market_symbol
-    bars = data.get_bars(market, cfg.settings.session.base_interval, first, last)
+    if swing:
+        data = _day_source(source, csv_root)
+        market = cfg.settings.swing.regime_symbol
+        bars = data.get_bars(market, cfg.settings.swing.interval, first, last)
+    else:
+        data = _source(cfg, source, 7, csv_root)
+        market = cfg.settings.market_symbol
+        bars = data.get_bars(market, cfg.settings.session.base_interval, first, last)
     days = sorted(set(bars["ts"].dt.date)) if not bars.empty else []
     if session_coverage(len(days), first, last) < v.min_session_coverage:
         refuse(f"only {len(days)} sessions of {market} data in {first}..{last}; download the holdout "
                "period first. No look was used.")
 
     try:
-        holdout = run_backtest(cfg, data, first, last, journal, data_split="holdout", only={instance},
-                               source_name=source)
+        runner = run_swing_backtest if swing else run_backtest
+        holdout = runner(cfg, data, first, last, journal, data_split="holdout", only={instance},
+                         source_name=source)
     except (TrademindError, ValueError) as exc:
         refuse(f"{exc}. No look was recorded.")
     report = promotion_report(journal, v, instance, strat.version, research["run_id"], holdout,
@@ -385,15 +439,25 @@ def data_download(
     start: Annotated[str, typer.Option(help="First date, YYYY-MM-DD")],
     end: Annotated[str, typer.Option(help="Last date, YYYY-MM-DD")],
     symbols: Annotated[str, typer.Option(help="Comma list, or 'all' for the universe")] = "all",
+    interval: Annotated[str, typer.Option(help="1minute (intraday) | day (swing)")] = "1minute",
+    replace: Annotated[bool, typer.Option(help="Replace the stored file instead of merging (day: after a "
+                                          "new split, since Kite re-adjusts all history)")] = False,
     config_dir: ConfigDir = None,
 ) -> None:
-    """Download base-interval candles from Kite into the Parquet store (read-only API)."""
+    """Download candles from Kite into the Parquet store (read-only API). `--interval day` downloads
+    the swing universe plus the regime symbol."""
     cfg = load_config(config_dir)
     s = cfg.settings
     today = _now().date()
     _, _, gateway, directory = _kite(today)
     source = KiteSource(gateway, directory)
     store = ParquetStore(runtime_paths().bars_dir)
+    if interval == "day":
+        _download_day(cfg, source, store, symbols, _date(start), _date(end), replace)
+        return
+    if interval != s.session.base_interval:
+        typer.echo(f"error: --interval must be {s.session.base_interval} or day", err=True)
+        raise typer.Exit(2)
     wanted = list(build_instruments(s)) if symbols == "all" else [x.strip() for x in symbols.split(",")]
     for sym in wanted:
         df = source.get_bars(sym, s.session.base_interval, _date(start), _date(end))
@@ -682,11 +746,15 @@ def data_validate(
     source: Source = "parquet",
     seed: int = 7,
     csv_root: Annotated[Path | None, typer.Option()] = None,
+    interval: Annotated[str, typer.Option(help="1minute | day")] = "1minute",
     config_dir: ConfigDir = None,
 ) -> None:
     """Check stored bars against the bar contract. `--symbol all` checks the whole universe."""
     cfg = load_config(config_dir)
     s = cfg.settings
+    if interval == "day":
+        _validate_day(cfg, symbol, _date(start), _date(end), source, csv_root)
+        return
     src = _source(cfg, source, seed, csv_root)
     symbols = list(build_instruments(s)) if symbol == "all" else [symbol]
     failed = []
@@ -704,6 +772,134 @@ def data_validate(
         typer.echo(f"\n{len(symbols) - len(failed)} of {len(symbols)} symbols clean"
                    + (f"; check: {', '.join(failed)}" if failed else ""))
     if failed:
+        raise typer.Exit(1)
+
+
+def _swing_or_exit(cfg: AppConfig):
+    if cfg.settings.swing is None:
+        typer.echo("error: settings.yaml has no swing block", err=True)
+        raise typer.Exit(2)
+    return cfg.settings.swing
+
+
+def _download_day(cfg: AppConfig, source: KiteSource, store: ParquetStore, symbols: str, start: date,
+                  end: date, replace: bool) -> None:
+    sw = _swing_or_exit(cfg)
+    everyone = sorted({*load_universe(cfg).data_symbols(), sw.regime_symbol})
+    wanted = everyone if symbols == "all" else [x.strip() for x in symbols.split(",")]
+    for sym in wanted:
+        try:
+            df = source.get_bars(sym, "day", start, end)
+        except KeyError:
+            typer.echo(f"{sym}: not in Kite's instrument list (merged, delisted or renamed?)")
+            continue
+        if replace and store.path(sym, "day").exists():
+            store.path(sym, "day").unlink()
+        total = store.write(sym, "day", df) if not df.empty else 0
+        problems = [p for p in validate_daily(df) if not p.startswith("info")]
+        typer.echo(f"{sym}: +{len(df)} days (store {total})"
+                   + (f"  PROBLEMS: {'; '.join(problems)}" if problems else ""))
+
+
+def _validate_day(cfg: AppConfig, symbol: str, start: date, end: date, source: str,
+                  csv_root: Path | None) -> None:
+    sw = _swing_or_exit(cfg)
+    src = _day_source(source, csv_root)
+    regime = src.get_bars(sw.regime_symbol, "day", start, end)
+    sessions = sorted(set(regime["ts"].dt.tz_convert(IST).dt.date)) if not regime.empty else []
+    symbols = sorted({*load_universe(cfg).data_symbols(), sw.regime_symbol}) if symbol == "all" else [symbol]
+    failed = []
+    for sym in symbols:
+        df = src.get_bars(sym, "day", start, end)
+        problems = validate_daily(df, sessions)
+        typer.echo(f"{sym}: {len(df)} days")
+        typer.echo("  " + "\n  ".join(problems) if problems else "  OK")
+        if df.empty or any(not p.startswith("info:") for p in problems):
+            failed.append(sym)
+    if len(symbols) > 1:
+        typer.echo(f"\n{len(symbols) - len(failed)} of {len(symbols)} symbols clean"
+                   + (f"; check: {', '.join(failed)}" if failed else ""))
+    if failed:
+        raise typer.Exit(1)
+
+
+@data_app.command("crosscheck")
+def data_crosscheck(
+    start: Annotated[str, typer.Option()],
+    end: Annotated[str, typer.Option()],
+    symbol: Annotated[str, typer.Option(help="Symbol, or 'all' for the configured symbols")] = "all",
+    config_dir: ConfigDir = None,
+) -> None:
+    """Kite day candles against days built from stored 1-minute candles (T18): open, high and low
+    within a tick, volume within 1%. The close is only reported (the official close is an average)."""
+    cfg = load_config(config_dir)
+    store = ParquetStore(runtime_paths().bars_dir)
+    symbols = list(build_instruments(cfg.settings)) if symbol == "all" else [symbol]
+    failed = []
+    for sym in symbols:
+        day = store.read(sym, "day", _date(start), _date(end))
+        minutes = store.read(sym, cfg.settings.session.base_interval, _date(start), _date(end))
+        if day.empty or minutes.empty:
+            typer.echo(f"{sym}: skipped (needs both day and minute data)")
+            continue
+        problems = crosscheck(day, minutes)
+        hard = [p for p in problems if not p.startswith("info:")]
+        typer.echo(f"{sym}: {'OK' if not hard else f'{len(hard)} days differ'}")
+        shown = problems[:5] + ([f"... {len(problems) - 5} more"] if len(problems) > 5 else [])
+        for p in shown:
+            typer.echo(f"  {p}")
+        if hard:
+            failed.append(sym)
+    if failed:
+        raise typer.Exit(1)
+
+
+@universe_app.command("check")
+def universe_check(
+    start: Annotated[str, typer.Option(help="First date, YYYY-MM-DD")],
+    end: Annotated[str, typer.Option(help="Last date, YYYY-MM-DD")],
+    expected: Annotated[int, typer.Option(help="Members expected on each day")] = 100,
+    tolerance: Annotated[int, typer.Option(help="Allowed difference near a change")] = 2,
+    grace: Annotated[int, typer.Option(help="Sessions around a change where the tolerance applies")] = 5,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Membership file checks (T21): member count per day, and the share of member-days with no
+    daily data, by year (the survivorship gap; D35 accepts it below 10%)."""
+    cfg = load_config(config_dir)
+    sw = _swing_or_exit(cfg)
+    try:
+        u = load_universe(cfg)
+    except TrademindError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    store = ParquetStore(runtime_paths().bars_dir)
+    regime = store.read(sw.regime_symbol, "day", _date(start), _date(end))
+    if regime.empty:
+        typer.echo(f"error: no daily data for {sw.regime_symbol}; run `trademind data download "
+                   "--interval day` first", err=True)
+        raise typer.Exit(2)
+    days = sorted(set(regime["ts"].dt.tz_convert(IST).dt.date))
+    typer.echo(f"universe {u.id}: {len(u.stints)} stints, {len(u.data_symbols())} symbols with a Kite symbol")
+    problems = size_problems(u, days, expected, tolerance, grace)
+    typer.echo(f"member count: {'OK' if not problems else f'{len(problems)} days off'}")
+    for p in problems[:10]:
+        typer.echo(f"  {p}")
+    have = {sym: set(store.sessions(sym, "day")) for sym in u.data_symbols()}
+    by_year: dict[int, list[int]] = {}
+    for d in days:
+        row = by_year.setdefault(d.year, [0, 0])
+        for st in u.stints:
+            if st.covers(d):
+                row[0] += 1
+                row[1] += int(st.kite_symbol is None or d not in have.get(st.kite_symbol, set()))
+    total = sum(r[0] for r in by_year.values())
+    missing = sum(r[1] for r in by_year.values())
+    typer.echo("\n| year | member-days | without data | share |\n|---|---|---|---|")
+    for y, (n, m) in sorted(by_year.items()):
+        typer.echo(f"| {y} | {n} | {m} | {m / n:.1%} |")
+    share = missing / total if total else 1.0
+    typer.echo(f"\nwithout data overall: {share:.1%} (D35: accepted below 10%; above it, add NSE bhavcopy)")
+    if problems or share >= 0.10:
         raise typer.Exit(1)
 
 

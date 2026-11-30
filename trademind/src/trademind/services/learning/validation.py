@@ -64,6 +64,23 @@ class GateCheck:
     passed: bool
 
 
+def year_stability(r: np.ndarray, years: np.ndarray | None, v: ValidationConfig) -> tuple[list[dict], bool]:
+    """Gate condition 6 (PLAN 9.3, D35): among years with at least `min_trades_per_year` trades, the
+    share with expectancy above 0 is at least `min_positive_year_share`. No such year: fail."""
+    if years is None or len(r) == 0:
+        return [], False
+    rows = []
+    for y in sorted(set(np.asarray(years).tolist())):
+        ry = np.asarray(r, dtype=float)[np.asarray(years) == y]
+        rows.append({"year": y, "n_trades": int(len(ry)), "expectancy_r": float(ry.mean()),
+                     "counted": len(ry) >= v.min_trades_per_year})
+    counted = [x for x in rows if x["counted"]]
+    positive = sum(1 for x in counted if x["expectancy_r"] > 0)
+    need = v.min_positive_year_share
+    ok = bool(counted) and positive * need.denominator >= need.numerator * len(counted)
+    return rows, ok
+
+
 def evaluate_gate(
     research_r: np.ndarray,
     holdout_r: np.ndarray,
@@ -71,7 +88,9 @@ def evaluate_gate(
     holdout_evals: int,
     v: ValidationConfig,
     research_days: np.ndarray | None = None,
+    research_years: np.ndarray | None = None,
 ) -> dict:
+    """`research_years` (one per trade, by entry date) feeds condition 6; without it, it fails."""
     k = max(1, research_trials)
     confidence = 1 - 0.05 / k
     n_res, n_hold = len(research_r), len(holdout_r)
@@ -82,6 +101,9 @@ def evaluate_gate(
                                    v.bootstrap_seed)
     dd = max_drawdown(np.asarray(research_r, dtype=float))
     hold_exp = float(np.mean(holdout_r)) if n_hold else math.nan
+    years, stable = year_stability(research_r, research_years, v)
+    counted = [y for y in years if y["counted"]]
+    share = (sum(1 for y in counted if y["expectancy_r"] > 0) / len(counted)) if counted else None
     checks = [
         GateCheck("research_trades", n_res, f">= {v.min_research_trades}", n_res >= v.min_research_trades),
         GateCheck("research_expectancy_lower_bound_r", lb, f"> 0 at {confidence:.4f} (k={k})",
@@ -92,10 +114,14 @@ def evaluate_gate(
                   n_hold >= v.min_holdout_trades and not math.isnan(hold_exp) and hold_exp > 0),
         GateCheck("holdout_evaluations", holdout_evals, f"<= {v.max_holdout_evals}",
                   holdout_evals <= v.max_holdout_evals),
+        GateCheck("research_year_stability", share,
+                  f">= {v.min_positive_year_share} of {len(counted)} years with "
+                  f"{v.min_trades_per_year}+ trades positive", stable),
     ]
     return {
         "confidence": confidence,
         "research_trials": k,
+        "years": years,
         "checks": checks,
         "passed": all(c.passed for c in checks),
     }
@@ -122,6 +148,8 @@ def promotion_report(
     research, holdout = trades_of(research_run_id), trades_of(holdout_run_id)
     days = (research["entry_ts"].dt.date.astype(str).to_numpy() if not research.empty
             else np.array([], dtype=str))
+    years = (research["entry_ts"].dt.tz_convert("Asia/Kolkata").dt.year.to_numpy() if not research.empty
+             else np.array([], dtype=int))
     report = evaluate_gate(
         research["r_multiple"].to_numpy(dtype=float) if not research.empty else np.array([]),
         holdout["r_multiple"].to_numpy(dtype=float) if not holdout.empty else np.array([]),
@@ -129,6 +157,7 @@ def promotion_report(
         holdout_evals,
         v,
         research_days=days,
+        research_years=years,
     )
     return {"instance_id": instance_id, "strategy_version": strategy_version,
             "research_run_id": research_run_id, "holdout_run_id": holdout_run_id, **report}
@@ -146,6 +175,11 @@ def format_report(report: dict) -> str:
         val = "-" if c.value is None or (isinstance(c.value, float) and math.isnan(c.value)) else (
             f"{c.value:.3f}" if isinstance(c.value, float) else str(c.value))
         lines.append(f"| {c.name} | {val} | {c.threshold} | {'pass' if c.passed else 'FAIL'} |")
+    if report.get("years"):
+        lines += ["", "| research year | trades | expectancy_r | counted |", "|---|---|---|---|"]
+        lines += [f"| {y['year']} | {y['n_trades']} | {y['expectancy_r']:.3f} | "
+                  f"{'yes' if y['counted'] else 'no'} |"
+                  for y in report["years"]]
     lines += ["", "PASSED: candidate may move to live paper trading." if report["passed"]
               else "NOT PASSED: keep researching; do not trade this version."]
     return "\n".join(lines)

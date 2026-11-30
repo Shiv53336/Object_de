@@ -100,7 +100,7 @@ VECTORS = [
     (Segment.FUT, 75 * 24000, 75 * 24050,
      (40.0, 901.875, 65.9486, 3.6037, 36.0, 19.7194, 1067.1468)),
     (Segment.OPT, 75 * 120, 75 * 150, (40.0, 16.875, 7.1948, 0.0203, 0.27, 8.4987, 72.8588)),
-    (Segment.EQ_DELIVERY, 50 * 2000, 50 * 2200, (0.0, 210.0, 6.4470, 0.2100, 15.0, 1.1983, 232.8553)),
+    (Segment.EQ_DELIVERY, 50 * 2000, 50 * 2200, (0.0, 210.0, 6.4470, 0.2100, 15.0, 1.1983, 248.7853)),
 ]
 
 
@@ -110,6 +110,13 @@ def test_cost_vectors(cfg: AppConfig, segment, buy, sell, expected) -> None:
     got = (c.brokerage, c.stt, c.txn, c.sebi, c.stamp, c.gst, c.total)
     for g, e in zip(got, expected, strict=True):
         assert g == pytest.approx(e, abs=5e-5)
+
+
+def test_dp_charge_only_on_delivery_sells(cfg: AppConfig) -> None:
+    assert compute_costs(Segment.EQ_DELIVERY, 100_000, 110_000, cfg.costs).dp == pytest.approx(15.93)
+    assert compute_costs(Segment.EQ_DELIVERY, 100_000, 0, cfg.costs).dp == 0.0  # no sell yet
+    for seg in (Segment.EQ_INTRADAY, Segment.FUT, Segment.OPT):
+        assert compute_costs(seg, 100_000, 110_000, cfg.costs).dp == 0.0
 
 
 def test_brokerage_cap_crossover(cfg: AppConfig) -> None:

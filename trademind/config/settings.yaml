@@ -12,8 +12,8 @@ market_symbol: "NIFTY 50"
 
 universe:
   indices:
-    # lot_size values are PLACEHOLDERS. Check current NSE contract specs before relying on them.
-    - {symbol: "NIFTY 50", exchange: NSE, lot_size: 75, tick_size: 0.05}
+    # lot_size values checked against Kite on 2026-11-30 (`trademind data instruments`).
+    - {symbol: "NIFTY 50", exchange: NSE, lot_size: 65, tick_size: 0.05}
     - {symbol: "NIFTY BANK", exchange: NSE, lot_size: 30, tick_size: 0.05}
   stocks:
     - {symbol: RELIANCE}
@@ -62,6 +62,8 @@ validation:
   min_research_trades: 100
   max_drawdown_r: 15
   min_holdout_trades: 30
+  min_trades_per_year: 10        # gate condition 6: positive in >= min_positive_year_share of
+  min_positive_year_share: "2/3" # the research years with this many trades (PLAN 9.3, D35)
   max_holdout_evals: 2           # per strategy per window, across all versions and timeframes
 
 execution:
@@ -77,3 +79,15 @@ research:                        # AI research layer: advisory only (PLAN 11)
   monthly_budget_usd: 15         # hard stop: no LLM calls once month-to-date cost reaches this
   max_output_tokens: 1500
   prices: {}                     # per model id, e.g. "<id>": {input_per_mtok_usd: 2, output_per_mtok_usd: 10}
+
+swing:                           # daily-bar swing engine (T18, PLAN 5.2a, D35)
+  universe: config               # T21 replaces this with universe/nifty100.csv once it is reviewed
+  warmup_days: 500               # calendar days before the start date (about 340 sessions)
+  regime_symbol: "NIFTY 50"
+  risk:                          # PLAN 6, swing block. PLACEHOLDERS until the owner sets real capital
+    risk_per_trade_inr: 1000
+    max_notional_inr: 500000
+    max_trades_per_day: 3        # new entries per session
+    max_open_positions: 5        # across the whole swing portfolio
+    max_consecutive_losses: 0    # off for swing
+    daily_loss_limit_r: null     # off for swing

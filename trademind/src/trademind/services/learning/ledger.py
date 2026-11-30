@@ -2,7 +2,8 @@
 
 Two files under `trademind/ledger/`:
   * `hypotheses.jsonl`: one line per distinct hypothesis tested on real research data, that is
-    (strategy id, version, timeframe, parameter hash). Reruns and synthetic runs add nothing.
+    (strategy id, version, timeframe, parameter hash, universe). Reruns and synthetic runs add
+    nothing. Lines written before the universe field existed read as `config-12` (PLAN 9.2, D35).
     The Bonferroni correction counts these lines across all strategies.
   * `holdout_looks.jsonl`: one line per holdout evaluation. A strategy gets `max_holdout_evals`
     looks per holdout window in total, whatever its version, timeframe or parameters.
@@ -30,6 +31,7 @@ from trademind.shared.exceptions import TrademindError
 REAL_SOURCES = frozenset({"parquet", "csv", "kite"})
 HYPOTHESES = "hypotheses.jsonl"
 LOOKS = "holdout_looks.jsonl"
+LEGACY_UNIVERSE = "config-12"
 
 
 class LedgerError(TrademindError):
@@ -42,14 +44,20 @@ class Hypothesis:
     version: str
     timeframe: str
     params_hash: str
+    universe: str = LEGACY_UNIVERSE
 
     @property
     def key(self) -> str:
-        return f"{self.strategy_id}|{self.version}|{self.timeframe}|{self.params_hash}"
+        return f"{self.strategy_id}|{self.version}|{self.timeframe}|{self.params_hash}|{self.universe}"
 
     @property
     def instance_id(self) -> str:
         return f"{self.strategy_id}@{self.timeframe}"
+
+
+def config_universe_id(cfg: AppConfig) -> str:
+    """Universe id of the stocks listed in settings.yaml (PLAN 9.2)."""
+    return f"config-{len(cfg.settings.universe.stocks)}"
 
 
 def ledger_dir(cfg: AppConfig) -> Path:
@@ -93,7 +101,13 @@ class ResearchLedger:
 
     # ---- hypotheses ----------------------------------------------------------------------
     def hypotheses(self) -> list[dict]:
-        return self._read(HYPOTHESES)
+        """Rows with `key` and `universe` normalised: old lines (no universe) are `config-12`."""
+        rows = self._read(HYPOTHESES)
+        for r in rows:
+            if "universe" not in r:
+                r["universe"] = LEGACY_UNIVERSE
+                r["key"] = f"{r['key']}|{LEGACY_UNIVERSE}"
+        return rows
 
     def distinct_hypotheses(self) -> int:
         return len({r["key"] for r in self.hypotheses()})

@@ -52,10 +52,10 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T15 | Weekly review and hypothesis backlog | design first | done, paused until a strategy passes the gate |
 | T16 | News ingestion | design first | deferred (CHARTER) |
 | T17 | Market regime engine | design first | done (rule-based `market_regime` tag) |
-| T18 | Swing engine and swing_vcp | design first | **next** (moved up: far lower cost per R, far more data) |
+| T18 | Swing engine and swing_vcp | design first | built (`services/swing/`, `strategy_engine/swing/`); evening swing paper runs not built yet (needed only after a holdout pass) |
 | T19 | Dashboard | design first | done (`/dashboard` on the API) |
 | T20 | Options and expiry | design first | deferred (CHARTER) |
-| T21 | Longer history, point-in-time universe, rolling periods | design first | todo (after T18 design) |
+| T21 | Longer history, point-in-time universe, rolling periods | design first | code built (universe file support, `universe check`, `--by year`, gate condition 6, universe in the ledger); **next: the Nifty 100 membership file**, for owner review |
 | T22 | Strategy tests: one condition per negative test | small | todo |
 
 ---

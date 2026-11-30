@@ -12,3 +12,7 @@ instances:
   - {id: first_half_hour_momentum, timeframe: 5minute, enabled: true}
   - {id: sweep_reversal, timeframe: 5minute, enabled: true}
   - {id: sweep_reversal, timeframe: 15minute, enabled: true}
+
+# Swing instances run on daily bars only (T18). Parameters: STRATEGIES D.1.
+swing:
+  - {id: swing_vcp, enabled: true}

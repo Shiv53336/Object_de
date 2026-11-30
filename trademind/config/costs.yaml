@@ -18,6 +18,7 @@ segments:
     txn: 0.0000307
     sebi_per_crore: 10
     stamp_buy: 0.00015
+    dp_per_sell_order: 15.93   # Rs 13.50 + 18% GST per sell order (D35)
   FUT:
     brokerage_pct: 0.0003
     brokerage_cap: 20
