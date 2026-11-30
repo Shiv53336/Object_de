@@ -55,7 +55,7 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T18 | Swing engine and swing_vcp | design first | design written (`docs/design/T18-swing.md`), waiting for owner |
 | T19 | Dashboard | design first | done (`/dashboard` on the API) |
 | T20 | Options and expiry | design first | deferred (CHARTER) |
-| T21 | Longer history, point-in-time universe, rolling periods | design first | todo (after T18 design) |
+| T21 | Longer history, point-in-time universe, rolling periods | design first | design written (`docs/design/T21-history-universe.md`), waiting for owner; T18 code waits for it |
 | T22 | Strategy tests: one condition per negative test | small | todo |
 
 ---
