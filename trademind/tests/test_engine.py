@@ -165,3 +165,19 @@ def test_trap_diagnostics_after_stop(small_cfg, tmp_path) -> None:
     assert t["target_hit_after_stop"] is True or t["target_hit_after_stop"] == 1
     entry = 100 * 1.0003
     assert t["post_exit_mfe_r"] == pytest.approx((103 * 1.0005 - entry) / (entry - 99.0))
+
+
+def test_stock_session_ending_1514_squares_off_at_last_bar(small_cfg, tmp_path) -> None:
+    """NSE closing auction, 2026-08-03..2026-12-04: stock minute bars stop at 15:14 (D37)."""
+    s = small_cfg.settings.session
+    day = date(2025, 9, 2)
+    closes = [100.0] * 45 + [101.0] * 314 + [102.0]   # 360 bars: 09:15 .. 15:14
+    src = DictSource({
+        "NIFTY 50": make_session(day, [24000.0] * 375, s),
+        "AAA": make_session(day, closes, s),
+    })
+    j, rid = _run(small_cfg, tmp_path, [Probe()], start=day, end=day, source=src)
+    (t,) = j.read_trades(rid).to_dict("records")
+    assert t["exit_reason"] == "SQUAREOFF"
+    assert t["exit_ts"].strftime("%H:%M") == "15:14"
+    assert t["exit_price"] == pytest.approx(102.0 * (1 - 0.0003))
