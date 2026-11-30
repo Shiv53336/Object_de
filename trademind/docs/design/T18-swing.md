@@ -1,6 +1,9 @@
 # T18 Swing engine and `swing_vcp`: design (waiting for owner)
 
-Status: design only, written 2026-11-30 after the intraday research gate failed (DECISIONS D33). No code until the owner answers the open questions at the end.
+Status: design only, written 2026-11-30 after the intraday research gate failed (DECISIONS D33).
+- **Answered (D34):** questions 1 and 2. Swing uses Kite day candles, and is tested on a point-in-time Nifty 100 universe from T21.
+- **Still open:** questions 3 to 6.
+- **Code waits** for the T21 design and for answers to questions 3 to 6.
 
 ## Goal
 
@@ -41,7 +44,9 @@ That's about **270 sessions (13 months) before the first possible signal**. The 
   - close may differ, because NSE's official close is a weighted average of the last 30 minutes, not the last trade. The mismatch is reported, not failed.
 - **This departs from D2** ("every timeframe derived from 1-minute"). It needs the owner's approval (open question 1).
 
-**Corporate actions.** Splits and bonuses are flagged by the jump check and adjusted on read from `config/corporate_actions.yaml`, as for intraday. Whether Kite day candles are already adjusted is checked on the first download: compare a known split (for example, any stock in the universe with a split since 2010) before and after.
+**Corporate actions.** Kite's day candles are **already adjusted**. Checked 2026-11-30: there is no jump at RELIANCE's 1:1 bonuses on 2017-09-07 and 2024-10-28, or at ITC's 2016 bonus. So `config/corporate_actions.yaml` entries must **not** be applied to the day store, because that would adjust twice. The jump check still runs, and any flagged jump is investigated, not auto-adjusted.
+
+Kite re-adjusts its whole history after each new split. So when a symbol gets a new corporate action, its day file is downloaded again in full, not appended to.
 
 **The 15:14 change does not affect swing.** The daily candle has NSE's official close, whatever happens in the last 15 minutes.
 
@@ -155,8 +160,8 @@ About 600 lines of code and 400 lines of tests, plus one migration and a new `sw
 
 ## Open questions for the owner
 
-1. **Daily data source.** Should swing use Kite day candles (going back years), stored separately and cross-checked against 1-minute aggregates where they overlap? The alternative is daily bars built only from 1-minute data. That keeps D2 but gives only 2 years, which isn't enough warmup plus a research year. **Recommendation:** day candles. Record as an exception to D2.
-2. **Sample size, the real risk.** A VCP breakout is rare: plausibly 1 to 3 per stock per year on 12 large caps.
+1. **Answered (D34): day candles.** Daily data source: should swing use Kite day candles (going back years), stored separately and cross-checked against 1-minute aggregates where they overlap? The alternative is daily bars built only from 1-minute data. That keeps D2 but gives only 2 years, which isn't enough warmup plus a research year. **Recommendation:** day candles. Record as an exception to D2.
+2. **Answered (D34): option (a), with T21 next.** Sample size, the real risk: a VCP breakout is rare: plausibly 1 to 3 per stock per year on 12 large caps.
    - **Research:** 10+ years of history gives perhaps 100 to 300 trades.
    - **Holdout:** the 6-month window (2026-05-01..2026-10-31) may give **fewer than 10**, and the gate needs 30 (`min_holdout_trades`). With today's universe, the gate is likely **unreachable for swing**, whatever the edge.
 
