@@ -73,6 +73,16 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Numbers:** 4,923 trades, win rate 42.0%, mean net R -0.035, max drawdown 231.1R. Lower bound -0.099 at k=14; positive in 4/11 years; better than all longs in only 3/11.
 - **What failed:** the market filter and the strong levels together picked worse turns, not better. 2024, 2025 and 2026 were still negative.
 - **Nothing was changed after the result** | Owner decides whether daily swing-turn patterns continue (D44) |
+| D44 | 2026-12-01 | **Owner: stop daily swing-turn patterns (D41-D43 all failed) and run the same harness on 15-minute charts (option A).** Rules set before the run:
+- **Bars:** 15-minute bars from the 1-minute store, 2016-01-01..2026-04-30; Nifty 100 members on the confirmation day. Swings, levels and words are as on daily charts, on the continuous 15-minute series.
+- **The measuring trade, intraday:**
+  - entry at the next bar's open, only in the same session and in [09:30, 14:30);
+  - both sides;
+  - stop at the last pivot, target 2R, stop first within a bar;
+  - otherwise out at the open of the 15:15 bar, or the session's last close;
+  - intraday costs and slippage.
+- **Walk-forward:** step 3's rules, each word judged per side, test years from 2019 (3 years to learn first).
+- **Ledger:** one hypothesis, `pattern_words` at `15minute` | Intraday shorts are possible, so both sides count. The data is already downloaded and the code is the same, so this costs one test, not a new build | Result recorded when run |
 
 ## Findings worth knowing
 

@@ -127,16 +127,25 @@ def fixed_rule(occ: pd.DataFrame, holdout_start: date, keep: pd.Series) -> WalkF
     return res
 
 
-def walk_forward(occ: pd.DataFrame, holdout_start: date, context: str = "none") -> WalkForward:
-    """Long occurrences only. Refuses a table that reaches the holdout."""
-    d = with_context(occ[occ["side"] == "LONG"], context).copy()
+def walk_forward(
+    occ: pd.DataFrame,
+    holdout_start: date,
+    context: str = "none",
+    sides: tuple[str, ...] = ("LONG",),
+    first_test_year: int = FIRST_TEST_YEAR,
+) -> WalkForward:
+    """Occurrences of the given sides (daily: long only; intraday: both, each word judged per side).
+    Refuses a table that reaches the holdout."""
+    d = with_context(occ[occ["side"].isin(sides)], context).copy()
+    if len(sides) > 1:
+        d["word"] = d["side"].astype(str) + " " + d["word"].astype(str)
     d["confirmed"] = pd.to_datetime(d["confirmed"]).dt.date
     if len(d) and d["confirmed"].max() >= holdout_start:
         raise ValueError(f"occurrences reach the holdout ({holdout_start}); rebuild them to end before it")
     d["year"] = [c.year for c in d["confirmed"]]
     res = WalkForward()
     kept = []
-    for y in range(FIRST_TEST_YEAR, max(d["year"], default=FIRST_TEST_YEAR - 1) + 1):
+    for y in range(first_test_year, max(d["year"], default=first_test_year - 1) + 1):
         cutoff = date(y, 1, 1) - timedelta(days=EMBARGO_DAYS)
         picked = pick_words(d[d["confirmed"] < cutoff])
         test = d[d["year"] == y]

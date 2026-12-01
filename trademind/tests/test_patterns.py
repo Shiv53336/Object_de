@@ -332,3 +332,52 @@ def test_fixed_rule_keeps_only_its_occurrences_and_compares_with_all_longs() -> 
     assert t16.all_n == len(y16) and t16.kept_n == int(sel.rule_trend_strong(y16).sum())
     assert wf.kept["market_up"].all() and (wf.kept["level_touches"] >= 2).all()
     assert [y.year for y in wf.years] == [2016, 2017, 2018]
+
+
+# ---- option A: 15-minute charts, intraday trade (D44) -------------------------------------
+
+from datetime import time  # noqa: E402
+
+from trademind.services.patterns.intraday import simulate_day, symbol_events_15  # noqa: E402
+
+
+def test_intraday_trade_exits() -> None:
+    cfg = _cfg()
+    rows = [(100, 101, 99, 100.5), (100.5, 103, 100, 102), (102, 111, 101, 110), (110, 110, 109, 109.5)]
+    o, h, lo, c = ohlc(rows)
+    t = simulate_day(o, h, lo, c, 0, 3, True, True, 95.0, Rule(), 0.0, cfg)
+    assert t["exit_reason"] == "TARGET" and t["exit"] == 110
+    t = simulate_day(o, h, lo, c, 0, 2, True, True, 95.0, Rule(), 0.0, cfg)      # 15:15 bar is index 2
+    assert t["exit_reason"] == "SQUAREOFF" and t["exit"] == 102                  # out at its open
+    t = simulate_day(o, h, lo, c, 0, 2, False, True, 95.0, Rule(), 0.0, cfg)     # no 15:15 bar
+    assert t["exit_reason"] == "SQUAREOFF" and t["exit"] == 102                  # last close
+    t = simulate_day(o, h, lo, c, 0, 3, True, False, 104.0, Rule(), 0.0, cfg)    # short stopped
+    assert t["exit_reason"] == "STOP" and t["net_r"] < -1
+
+
+def _intraday_bars(days=40, seed=7):
+    from trademind.shared.clock import session_grid
+    cfg = _cfg()
+    rng = np.random.default_rng(seed)
+    frames = []
+    price = 500.0
+    for d in pd.bdate_range("2024-01-01", periods=days).date:
+        grid = session_grid(d, cfg.settings.session.open, cfg.settings.session.close, 15)
+        c = price * np.exp(np.cumsum(rng.normal(0, 0.004, len(grid))))
+        o = np.r_[price, c[:-1]]
+        frames.append(pd.DataFrame({"ts": grid, "open": o, "high": np.maximum(o, c) * 1.001,
+                                    "low": np.minimum(o, c) * 0.999, "close": c, "volume": 1000}))
+        price = c[-1]
+    return pd.concat(frames, ignore_index=True)
+
+
+def test_intraday_events_enter_same_day_in_window_and_ignore_later_bars() -> None:
+    b = _intraday_bars()
+    ev = pd.DataFrame(symbol_events_15(b, "X", _cfg()))
+    assert len(ev) > 20 and set(ev["side"]) == {"LONG", "SHORT"}
+    t = pd.to_datetime(ev["ts"]).dt.tz_convert("Asia/Kolkata")
+    assert ((t.dt.time >= time(9, 30)) & (t.dt.time < time(14, 30))).all()
+    assert (t.dt.date == pd.to_datetime(ev["confirmed"]).dt.date).all()
+    cut = pd.DataFrame(symbol_events_15(b.iloc[: len(b) - 25 * 5], "X", _cfg()))
+    m = cut.merge(ev, on=["ts", "word", "side"], suffixes=("", "_full"))
+    assert len(m) == len(cut) and (m["net_r"] - m["net_r_full"]).abs().max() < 1e-12
