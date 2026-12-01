@@ -58,8 +58,8 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T21 | Longer history, point-in-time universe, rolling periods | design first | code built (universe file support, `universe check`, `--by year`, gate condition 6, universe in the ledger); **next: the Nifty 100 membership file**, for owner review |
 | T22 | Strategy tests: one condition per negative test | small | todo |
 | T23 | Stock sessions ending at 15:14 (closing auction) | small | done (D37: no setting change, engine test added) |
-| T24 | Setup events, features and labels (learned filter, part 1) | design first | design written (`docs/design/T24-setup-events.md`), waiting for owner |
-| T25 | Walk-forward filter model (learned filter, part 2) | design first | todo, after T24 is approved |
+| T24 | Setup events, features and labels (learned filter, part 1) | design first | approved (D38) and built: detectors (STRATEGIES Part F), `data download --universe`, `events build`, `events summary`; **next: the 2016-2026 download, then the build** |
+| T25 | Walk-forward filter model (learned filter, part 2) | design first | todo: design after the first `events summary` |
 
 ---
 

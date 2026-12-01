@@ -329,3 +329,146 @@ def test_detector_ignores_later_bars(cfg: AppConfig, det, rows, at) -> None:
     assert len(a) == 1 and [(s.side, s.stop, s.target, s.features) for s in a] == [
         (s.side, s.stop, s.target, s.features) for s in b
     ]
+
+
+# ---- event build (T24 sections 2 to 4) -----------------------------------------------------
+
+def _build(small_cfg, start, end, universe=None, detectors=None):
+    from trademind.services.events.build import build_events, stock_instrument
+    from trademind.services.instrument_registry.registry import build_instruments
+    from trademind.services.market_data.synthetic import SyntheticSource
+    from trademind.services.swing.universe import Stint, Universe
+
+    s = small_cfg.settings
+    inst = {**build_instruments(s), "CCC": stock_instrument("CCC")}
+    src = SyntheticSource(11, inst, s.session, s.market_symbol)
+    u = universe or Universe("test-u", (Stint("AAA", "AAA", date(2000, 1, 1), None),
+                                        Stint("BBB", "BBB", date(2000, 1, 1), None),
+                                        Stint("CCC", "CCC", date(2025, 9, 3), None)))
+    return build_events(small_cfg, src, u, start, end, detectors or build_detectors())
+
+
+@pytest.fixture(scope="module")
+def built(small_cfg):
+    return _build(small_cfg, date(2025, 9, 1), date(2025, 9, 5))
+
+
+def test_build_events_rows_and_labels(built) -> None:
+    from trademind.services.events.build import KEYS, LABELS
+    df, rep = built
+    assert len(df) > 20 and rep.sessions == 5
+    assert set(KEYS) <= set(df.columns) and set(LABELS) <= set(df.columns)
+    assert df["event_id"].is_unique
+    done = df[df["approved"]]
+    assert done["net_r"].notna().all()
+    assert (done["win"] == (done["net_r"] > 0)).all()
+    assert (done["gross_r"] - done["cost_r"] - done["net_r"]).abs().max() < 1e-9
+    assert set(done["exit_reason"]) <= {"TARGET", "STOP", "SQUAREOFF"}
+    assert df.loc[~df["approved"], "net_r"].isna().all()
+
+
+def test_build_events_profile_never_limits(built) -> None:
+    df, _ = built
+    assert set(df["reject_reason"].dropna()) <= {"position_exists", "qty_too_small", "entry_through_stop"}
+
+
+def test_build_events_only_members_that_day(built) -> None:
+    df, rep = built
+    ccc = df[df["symbol"] == "CCC"]
+    assert len(ccc) and (ccc["ts"].dt.date >= date(2025, 9, 3)).all()
+    assert rep.member_days == 2 * 5 + 3
+    assert "NIFTY 50" not in set(df["symbol"])
+
+
+def test_build_events_no_leaky_columns(built) -> None:
+    df, _ = built
+    for col in df.columns:
+        assert not any(x in col for x in ("day_type", "day_range", "post_exit", "target_hit_after"))
+
+
+def test_build_events_features_present(built) -> None:
+    df, _ = built
+    for col in ("f_trend_60m_agrees", "f_vwap_dist_atr", "f_or_rvol_rank", "f_cum_vol_rvol",
+                "f_ret_since_open", "f_nifty_ret_since_open", "f_market_regime", "f_events_before"):
+        assert col in df.columns
+    assert df["f_minutes_since_open"].between(15, 315).all()
+
+
+def test_build_events_refuses_holdout(small_cfg) -> None:
+    from trademind.shared.exceptions import HoldoutAccessError
+    with pytest.raises(HoldoutAccessError):
+        _build(small_cfg, date(2026, 4, 1), date(2026, 5, 4))
+
+
+def test_build_events_deterministic_and_causal(small_cfg, built) -> None:
+    """Same events and features for the first days whether or not later days are loaded."""
+    df, _ = built
+    short, _ = _build(small_cfg, date(2025, 9, 1), date(2025, 9, 2))
+    a = df[df["ts"].dt.date <= date(2025, 9, 2)].reset_index(drop=True)
+    fcols = [c for c in a.columns if c.startswith("f_")] + ["event_id", "stop", "net_r"]
+    pd.testing.assert_frame_equal(a[fcols], short[fcols], check_dtype=False)
+
+
+# ---- download plan, quarters, files, summary -------------------------------------------------
+
+def test_download_plan_member_spans_with_margin() -> None:
+    from trademind.services.events.data import download_plan
+    from trademind.services.swing.universe import Stint, Universe
+    u = Universe("u", (
+        Stint("OLD", "OLD", date(2010, 1, 1), date(2015, 6, 30)),          # left before 2016
+        Stint("AAA", "AAA", date(2012, 1, 1), date(2018, 3, 28)),
+        Stint("AAA", "AAA", date(2020, 3, 27), None),                       # rejoined
+        Stint("GONE", None, date(2014, 1, 1), date(2019, 1, 1)),            # Kite has no data
+        Stint("NEW", "NEW", date(2026, 9, 1), None),                        # joins after the end
+    ))
+    plan = download_plan(u, date(2016, 1, 1), date(2026, 4, 30), margin_days=60)
+    assert plan == {"AAA": (date(2015, 11, 2), date(2026, 4, 30))}
+
+
+def test_year_chunks_and_resume_check() -> None:
+    from trademind.services.events.data import chunk_done, year_chunks
+    assert year_chunks(date(2015, 11, 2), date(2017, 2, 1)) == [
+        (date(2015, 11, 2), date(2015, 12, 31)), (date(2016, 1, 1), date(2016, 12, 31)),
+        (date(2017, 1, 1), date(2017, 2, 1))]
+    stored = [date(2016, 1, 4), date(2016, 6, 1), date(2016, 12, 30)]
+    assert chunk_done(stored, date(2016, 1, 1), date(2016, 12, 31))
+    assert not chunk_done(stored[:2], date(2016, 1, 1), date(2016, 12, 31))   # stopped mid-year
+    assert not chunk_done([], date(2017, 1, 1), date(2017, 2, 1))
+
+
+def test_quarters_clip_to_range() -> None:
+    from trademind.services.events.store import quarters
+    assert quarters(date(2016, 2, 10), date(2016, 7, 4)) == [
+        ("2016-Q1", date(2016, 2, 10), date(2016, 3, 31)), ("2016-Q2", date(2016, 4, 1), date(2016, 6, 30)),
+        ("2016-Q3", date(2016, 7, 1), date(2016, 7, 4))]
+    assert [q[0] for q in quarters(date(2025, 11, 1), date(2026, 1, 5))] == ["2025-Q4", "2026-Q1"]
+
+
+def test_chunk_files_and_summary(tmp_path, built) -> None:
+    from trademind.services.events.store import read_events, read_meta, summary, write_chunk
+    df, _ = built
+    write_chunk(tmp_path, "2025-Q3", df, {"events": len(df)})
+    (tmp_path / "2025-Q4.parquet").write_bytes(b"partial")          # no sidecar: not a finished chunk
+    assert read_meta(tmp_path, "2025-Q3") == {"events": len(df)} and read_meta(tmp_path, "2025-Q4") is None
+    back = read_events(tmp_path)
+    assert len(back) == len(df) and back["net_r"].equals(df["net_r"])
+    text = summary(back)
+    assert "| orb_break | 5minute | 2025 |" in text and "mean net R" in text
+
+
+def test_event_features_ignore_later_bars_in_the_day(cfg: AppConfig) -> None:
+    """PLAN 5.4: features of an event at 09:40 equal those computed with the day cut at 09:45."""
+    from trademind.services.events.features import cum_volume_rvol, event_features
+    rows = OR_UP + [BREAK, (1006, 1007, 1005.5, 1006.5), retest()]
+
+    def feats(extra_rows):
+        fr = frames(cfg, rows + extra_rows)
+        (sig,) = run(RetestBreak("5minute"), fr, "09:40")
+        rec = {"side": str(sig.side), "timeframe": sig.timeframe, "ts": sig.ts, "stop": sig.stop,
+               "features": sig.features}
+        return event_features(rec, fr, None, None, cum_volume_rvol(fr.base, (9, 15)), 1, 0)
+
+    cut = feats([])
+    later = feats([(900, 2000, 500, 700)] * 10)
+    assert cut == later
+    assert cut["day_high_dist_atr"] is not None and cut["minutes_since_open"] == 30

@@ -183,6 +183,18 @@ trademind validate --instance swing_vcp@day --source parquet
 
 **Don't run swing research until `swing.universe` points at the reviewed Nifty 100 membership file.** Each research run on real data records a hypothesis for its universe, and the Bonferroni count includes it.
 
+## Intraday events (T24): the learned-filter data
+
+```powershell
+trademind data download --start 2016-01-01 --end <yesterday> --universe universe/nifty100.csv   # hours; rerun to resume
+trademind events build                     # 2016-01-01..2026-04-30, one quarter at a time; rerun to resume
+trademind events summary                   # per detector, timeframe and year
+```
+
+- **The download** needs a Kite session. If the session expires overnight, run `trademind login` and the same command again: years already stored are skipped.
+- **Before the build**, run `trademind data crosscheck` on a few stocks. A stock whose minute candles are not split-adjusted shows a block of failed days starting at the split (T24 section 1).
+- **The build writes no ledger lines and no journal run.** Nothing is judged until T25.
+
 ## When something fails
 
 | Symptom | Likely cause | Fix |
