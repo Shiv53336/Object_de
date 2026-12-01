@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-JUMP = 0.25         # a futures close this far from the day before marks a corporate action
-BUILDUP_DAYS = 3    # test A window
+JUMP = 0.25  # a futures close this far from the day before marks a corporate action
+BUILDUP_DAYS = 3  # test A window
 PCR_WINDOW, PCR_MIN = 250, 120
 GAIN_RET, GAIN_OI = 0.02, 0.10
 

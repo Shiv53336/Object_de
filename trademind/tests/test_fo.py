@@ -75,6 +75,7 @@ def test_urls_switch_format_in_july_2024() -> None:
 # ---- D46 signals ----------------------------------------------------------------------------
 
 import pandas as pd  # noqa: E402
+import pytest  # noqa: E402,F811
 
 from trademind.services.fo.signals import long_buildup, oi_gainers, pcr_mood, per_symbol  # noqa: E402
 
@@ -111,3 +112,50 @@ def test_oi_gainers_thresholds() -> None:
     fo = fo_rows("A", [100, 102.5, 103, 160], [100, 115, 116, 300])
     g = oi_gainers(per_symbol(fo))
     assert list(g["date"]) == [sorted(set(fo["date"]))[1]]             # +2.5% and +15%; day 4 is a jump
+
+
+# ---- D49 expiry-day straddles ---------------------------------------------------------------
+
+from trademind.services.fo.expiry import Leg, expiry_trades, straddle_result  # noqa: E402
+
+
+def _costs():
+    from trademind.shared.config import load_config
+    return load_config("config").costs
+
+
+def test_straddle_long_and_short_are_mirrors_before_costs() -> None:
+    ce, pe = Leg(80.0, 150.0), Leg(75.0, 2.0)                  # index rallied: call up, put dies
+    long = straddle_result(ce, pe, True, 50, _costs())
+    short = straddle_result(ce, pe, False, 50, _costs())
+    assert long["premium"] == 155.0
+    assert long["gross_pts"] < 152 - 155 + 0.01 and short["gross_pts"] < 155 - 152 + 0.01   # slippage hurts both
+    assert long["cost_pts"] > 0 and short["cost_pts"] > 0
+    assert long["net_pts"] < 0 and long["net_pct"] == pytest.approx(long["net_pts"] / 155)
+
+
+def _opts(rows):
+    return pd.DataFrame(rows, columns=["date", "symbol", "expiry", "strike", "opt", "open", "close"])
+
+
+def test_expiry_trades_atm_from_open_and_previous_close() -> None:
+    d0, d1 = date(2024, 8, 7), date(2024, 8, 8)
+    rows = [
+        (d1, "NIFTY", d1, 24000, "CE", 60, 5), (d1, "NIFTY", d1, 24000, "PE", 55, 120),
+        (d1, "NIFTY", d1, 24050, "CE", 35, 2), (d1, "NIFTY", d1, 24050, "PE", 85, 170),
+        (d0, "NIFTY", d1, 24050, "CE", 90, 70), (d0, "NIFTY", d1, 24050, "PE", 95, 80),
+        (d0, "NIFTY", d1, 24000, "CE", 110, 95), (d0, "NIFTY", d1, 24000, "PE", 70, 60),
+    ]
+    idx = pd.DataFrame({"open": [24030.0, 24010.0], "close": [24060.0, 23880.0]}, index=[d0, d1])
+    a = expiry_trades(_opts(rows), idx, "NIFTY", "long_open_close", _costs())
+    assert list(a["strike"]) == [24000] and (a.iloc[0]["ce_entry"], a.iloc[0]["pe_exit"]) == (60, 120)
+    c = expiry_trades(_opts(rows), idx, "NIFTY", "short_prev_close", _costs())
+    assert list(c["strike"]) == [24050]                       # previous close 24,060
+    assert (c.iloc[0]["ce_entry"], c.iloc[0]["ce_exit"]) == (70, 2)
+
+
+def test_expiry_trades_skip_untraded_legs() -> None:
+    d1 = date(2024, 8, 8)
+    rows = [(d1, "NIFTY", d1, 24000, "CE", 0, 5), (d1, "NIFTY", d1, 24000, "PE", 55, 120)]
+    idx = pd.DataFrame({"open": [24010.0], "close": [23900.0]}, index=[d1])
+    assert expiry_trades(_opts(rows), idx, "NIFTY", "long_open_close", _costs()).empty

@@ -60,6 +60,37 @@ def letters(pivots: list[Pivot], a: np.ndarray) -> list[str | None]:
     return out
 
 
+def excursions(
+    h: np.ndarray,
+    lo: np.ndarray,
+    start: int,
+    k: int,
+    long: bool,
+    entry: float,
+    rpu: float,
+    reason: str,
+    stop: float,
+    target: float,
+) -> tuple[float, float]:
+    """(MFE, MAE) in R from entry over bars start..k. On the exit bar of a stop the favourable
+    extreme is left out, and on the exit bar of a target the adverse one: the order of a bar's high
+    and low is unknown, matching the stop-first rule."""
+    fav = h if long else lo
+    adv = lo if long else h
+    sgn = 1.0 if long else -1.0
+    f_end = k if reason == "STOP" else k + 1
+    a_end = k if reason == "TARGET" else k + 1
+    best = fav[start:f_end]
+    worst = adv[start:a_end]
+    mfe = max(0.0, sgn * ((best.max() if long else best.min()) - entry) / rpu) if len(best) else 0.0
+    mae = max(0.0, -sgn * ((worst.min() if long else worst.max()) - entry) / rpu) if len(worst) else 0.0
+    if reason == "STOP":
+        mae = max(mae, sgn * (entry - stop) / rpu)
+    if reason == "TARGET":
+        mfe = max(mfe, sgn * (target - entry) / rpu)
+    return mfe, mae
+
+
 def simulate(
     o: np.ndarray,
     h: np.ndarray,
@@ -111,6 +142,7 @@ def simulate(
         if k == start + rule.max_hold - 1:
             raw, reason = c[k], "TIME"
             break
+    mfe, mae = excursions(h, lo, start, k, long, entry, rpu, reason, stop, target)
     exit_price = raw * (1 - sgn * slip)
     gross = sgn * (exit_price - entry) * qty
     buy, sell = (entry, exit_price) if long else (exit_price, entry)
@@ -123,6 +155,8 @@ def simulate(
         "exit": exit_price,
         "exit_reason": reason,
         "days_held": k - start + 1,
+        "mfe_r": mfe,
+        "mae_r": mae,
         "gross_r": gross / risk,
         "cost_r": cost / risk,
         "net_r": (gross - cost) / risk,
