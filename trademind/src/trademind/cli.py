@@ -451,6 +451,9 @@ def data_download(
     universe: Annotated[str | None, typer.Option(help="1minute only: a membership file under the config "
                                                  "directory, e.g. universe/nifty100.csv. Downloads every "
                                                  "member's stints from --start, plus indices (T24)")] = None,
+    part: Annotated[str, typer.Option(help="With --universe: 'k/n' downloads every n-th symbol from the "
+                                      "k-th, so n downloads can run side by side (n <= 6 keeps under "
+                                      "Kite's 3 requests a second)")] = "1/1",
     config_dir: ConfigDir = None,
 ) -> None:
     """Download candles from Kite into the Parquet store (read-only API). `--interval day` downloads
@@ -468,7 +471,13 @@ def data_download(
         typer.echo(f"error: --interval must be {s.session.base_interval} or day", err=True)
         raise typer.Exit(2)
     if universe is not None:
-        _download_universe_minutes(cfg, source, store, universe, _date(start), _date(end))
+        try:
+            k, n = (int(x) for x in part.split("/"))
+            assert 1 <= k <= n <= 6
+        except (ValueError, AssertionError):
+            typer.echo("error: --part must be k/n with 1 <= k <= n <= 6", err=True)
+            raise typer.Exit(2) from None
+        _download_universe_minutes(cfg, source, store, universe, _date(start), _date(end), k, n)
         return
     wanted = list(build_instruments(s)) if symbols == "all" else [x.strip() for x in symbols.split(",")]
     for sym in wanted:
@@ -795,7 +804,7 @@ def _swing_or_exit(cfg: AppConfig):
 
 
 def _download_universe_minutes(cfg: AppConfig, source: KiteSource, store: ParquetStore, name: str,
-                               since: date, end: date) -> None:
+                               since: date, end: date, k: int = 1, n_parts: int = 1) -> None:
     """T24 history: each member's stints from `since`, a calendar year per request batch, skipping
     years already stored, so a stopped download resumes where it stopped."""
     s = cfg.settings
@@ -808,7 +817,8 @@ def _download_universe_minutes(cfg: AppConfig, source: KiteSource, store: Parque
     plan = download_plan(u, since, end)
     for ic in s.universe.indices:
         plan[ic.symbol] = (since - timedelta(days=MARGIN_DAYS), end)
-    typer.echo(f"universe {u.id}: {len(plan)} symbols")
+    plan = {sym: span for i, (sym, span) in enumerate(plan.items()) if i % n_parts == k - 1}
+    typer.echo(f"universe {u.id}: {len(plan)} symbols in part {k}/{n_parts}")
     for n, (sym, (first, last)) in enumerate(plan.items(), start=1):
         stored = store.sessions(sym, interval)
         added = 0
