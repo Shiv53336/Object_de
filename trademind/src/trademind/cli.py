@@ -17,7 +17,7 @@ import yaml
 from trademind import __version__
 from trademind.database.journal import Journal, migrate, params_hash
 from trademind.services.ai_research.review import daily_postmortem, make_llm, telegram_text, weekly_review
-from trademind.services.backtesting.runner import run_backtest
+from trademind.services.backtesting.runner import check_split, run_backtest
 from trademind.services.broker_gateway.kite import (
     InstrumentDirectory,
     KiteGateway,
@@ -25,6 +25,9 @@ from trademind.services.broker_gateway.kite import (
     TokenStore,
     make_kite_client,
 )
+from trademind.services.events.build import build_events
+from trademind.services.events.data import MARGIN_DAYS, chunk_done, download_plan, year_chunks
+from trademind.services.events.store import quarters, read_events, read_meta, summary, write_chunk
 from trademind.services.execution.kite_stream import KiteTickStream
 from trademind.services.execution.live_paper import LivePaperRunner
 from trademind.services.execution.paper_check import (
@@ -52,12 +55,13 @@ from trademind.services.market_data.store import CsvSource, ParquetStore
 from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
+from trademind.services.strategy_engine.events import build_detectors
 from trademind.services.strategy_engine.registry import available, build_instances
 from trademind.services.strategy_engine.swing import build_swing_instances
 from trademind.services.strategy_engine.swing.base import available_swing
 from trademind.services.swing.data import crosscheck, validate_daily
 from trademind.services.swing.runner import run_swing_backtest
-from trademind.services.swing.universe import load_universe, size_problems
+from trademind.services.swing.universe import load_universe, load_universe_named, size_problems
 from trademind.shared.clock import IST, at
 from trademind.shared.config import AppConfig, config_hash, load_config, runtime_paths
 from trademind.shared.dotenv import load_env_file
@@ -74,6 +78,8 @@ db_app = typer.Typer(help="Journal database (T06)", no_args_is_help=True)
 research_app = typer.Typer(no_args_is_help=True, help="AI research notes (advisory only)")
 app.add_typer(data_app, name="data")
 app.add_typer(universe_app, name="universe")
+events_app = typer.Typer(no_args_is_help=True, help="Setup events, features and labels (T24)")
+app.add_typer(events_app, name="events")
 app.add_typer(paper_app, name="paper")
 app.add_typer(db_app, name="db")
 app.add_typer(research_app, name="research")
@@ -442,6 +448,12 @@ def data_download(
     interval: Annotated[str, typer.Option(help="1minute (intraday) | day (swing)")] = "1minute",
     replace: Annotated[bool, typer.Option(help="Replace the stored file instead of merging (day: after a "
                                           "new split, since Kite re-adjusts all history)")] = False,
+    universe: Annotated[str | None, typer.Option(help="1minute only: a membership file under the config "
+                                                 "directory, e.g. universe/nifty100.csv. Downloads every "
+                                                 "member's stints from --start, plus indices (T24)")] = None,
+    part: Annotated[str, typer.Option(help="With --universe: 'k/n' downloads every n-th symbol from the "
+                                      "k-th, so n downloads can run side by side (n <= 6 keeps under "
+                                      "Kite's 3 requests a second)")] = "1/1",
     config_dir: ConfigDir = None,
 ) -> None:
     """Download candles from Kite into the Parquet store (read-only API). `--interval day` downloads
@@ -458,6 +470,15 @@ def data_download(
     if interval != s.session.base_interval:
         typer.echo(f"error: --interval must be {s.session.base_interval} or day", err=True)
         raise typer.Exit(2)
+    if universe is not None:
+        try:
+            k, n = (int(x) for x in part.split("/"))
+            assert 1 <= k <= n <= 6
+        except (ValueError, AssertionError):
+            typer.echo("error: --part must be k/n with 1 <= k <= n <= 6", err=True)
+            raise typer.Exit(2) from None
+        _download_universe_minutes(cfg, source, store, universe, _date(start), _date(end), k, n)
+        return
     wanted = list(build_instruments(s)) if symbols == "all" else [x.strip() for x in symbols.split(",")]
     for sym in wanted:
         df = source.get_bars(sym, s.session.base_interval, _date(start), _date(end))
@@ -782,6 +803,39 @@ def _swing_or_exit(cfg: AppConfig):
     return cfg.settings.swing
 
 
+def _download_universe_minutes(cfg: AppConfig, source: KiteSource, store: ParquetStore, name: str,
+                               since: date, end: date, k: int = 1, n_parts: int = 1) -> None:
+    """T24 history: each member's stints from `since`, a calendar year per request batch, skipping
+    years already stored, so a stopped download resumes where it stopped."""
+    s = cfg.settings
+    interval = s.session.base_interval
+    try:
+        u = load_universe_named(cfg, name)
+    except TrademindError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    plan = download_plan(u, since, end)
+    for ic in s.universe.indices:
+        plan[ic.symbol] = (since - timedelta(days=MARGIN_DAYS), end)
+    plan = {sym: span for i, (sym, span) in enumerate(plan.items()) if i % n_parts == k - 1}
+    typer.echo(f"universe {u.id}: {len(plan)} symbols in part {k}/{n_parts}")
+    for n, (sym, (first, last)) in enumerate(plan.items(), start=1):
+        stored = store.sessions(sym, interval)
+        added = 0
+        for a, b in year_chunks(first, last):
+            if chunk_done(stored, a, b):
+                continue
+            try:
+                df = source.get_bars(sym, interval, a, b)
+            except KeyError:
+                typer.echo(f"[{n}/{len(plan)}] {sym}: not in Kite's instrument list")
+                break
+            if not df.empty:
+                store.write(sym, interval, df)
+                added += len(df)
+        typer.echo(f"[{n}/{len(plan)}] {sym} {first}..{last}: +{added} bars")
+
+
 def _download_day(cfg: AppConfig, source: KiteSource, store: ParquetStore, symbols: str, start: date,
                   end: date, replace: bool) -> None:
     sw = _swing_or_exit(cfg)
@@ -901,6 +955,55 @@ def universe_check(
     typer.echo(f"\nwithout data overall: {share:.1%} (D35: accepted below 10%; above it, add NSE bhavcopy)")
     if problems or share >= 0.10:
         raise typer.Exit(1)
+
+
+@events_app.command("build")
+def events_build(
+    start: Annotated[str, typer.Option(help="First date, YYYY-MM-DD")] = "2016-01-01",
+    end: Annotated[str, typer.Option(help="Last date, YYYY-MM-DD (before the holdout)")] = "2026-04-30",
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    detectors: Annotated[str, typer.Option(help="Comma list, or 'all' (STRATEGIES Part F)")] = "all",
+    rebuild: Annotated[bool, typer.Option(help="Rebuild quarters already built")] = False,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Build the event table one calendar quarter at a time from stored candles. Resumes: a quarter
+    already built with the same universe, detectors and config is skipped. Writes no ledger lines."""
+    cfg = load_config(config_dir)
+    try:
+        u = load_universe_named(cfg, universe)
+        dets = build_detectors(None if detectors == "all" else [x.strip() for x in detectors.split(",")])
+        check_split(cfg, _date(start), _date(end), "research")
+    except TrademindError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    store = ParquetStore(runtime_paths().bars_dir)
+    root = runtime_paths().data_dir / "events"
+    want = {"universe_id": u.id, "detectors": sorted(f"{d.instance_id}:v{d.version}" for d in dets),
+            "config_hash": config_hash(cfg.config_dir)}
+    for name, a, b in quarters(_date(start), _date(end)):
+        meta = read_meta(root, name)
+        if meta and not rebuild and all(meta.get(k) == v for k, v in want.items()):
+            typer.echo(f"{name}: built ({meta['events']} events), skipped")
+            continue
+        t0 = time.monotonic()
+        with keep_awake():
+            df, rep = build_events(cfg, store, u, a, b, dets, day_source=store)
+        gap = rep.member_days_without_data / rep.member_days if rep.member_days else 0.0
+        write_chunk(root, name, df, {**want, "start": a, "end": b, "events": len(df),
+                                     "sessions": rep.sessions, "symbols": rep.symbols,
+                                     "member_days": rep.member_days,
+                                     "member_days_without_data": rep.member_days_without_data,
+                                     "no_day_data": rep.no_day_data, "no_minute_data": rep.no_minute_data})
+        typer.echo(f"{name}: {len(df)} events, {rep.sessions} sessions, {rep.symbols} stocks, "
+                   f"{gap:.1%} member-days without data, {time.monotonic() - t0:.0f}s"
+                   + (f"; no day candles: {', '.join(rep.no_day_data)}" if rep.no_day_data else ""))
+
+
+@events_app.command("summary")
+def events_summary() -> None:
+    """Events, labelled share, win rate and mean R per detector, timeframe and year (T24 Output)."""
+    typer.echo(summary(read_events(runtime_paths().data_dir / "events")))
 
 
 if __name__ == "__main__":

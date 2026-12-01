@@ -1,6 +1,6 @@
-# T24 Setup events, features and labels: design (waiting for owner)
+# T24 Setup events, features and labels: design (approved, built)
 
-Status: written 2026-12-01, after the owner reopened intraday stock research under a new approach (DECISIONS D36). This is part 1 of a learned filter: it builds the data. Part 2, T25, trains and tests the filter walk-forward and is designed after this one is approved.
+Status: approved by the owner 2026-12-01 with all six recommendations plus a fourth detector, `retest_break` (D38); built the same day (see "As built" at the end). Written 2026-12-01, after the owner reopened intraday stock research under a new approach (DECISIONS D36). This is part 1 of a learned filter: it builds the data. Part 2, T25, trains and tests the filter walk-forward and is designed after this one is approved.
 
 ## Goal
 
@@ -121,3 +121,31 @@ Steps 1 and 3 run on the laptop with real data; the rest is unit-tested first.
 4. **Label.** `win = net_r > 0` after costs, with `net_r` kept for judging money made? **Recommendation:** yes. Money after costs is what counts; "hit 2R first" ignores winners closed at square-off.
 5. **Model library (for T25).** scikit-learn, one new dependency. It has both the logistic baseline and a LightGBM-style tree model (`HistGradientBoostingClassifier`), and it installs cleanly on Windows. **Recommendation:** scikit-learn instead of LightGBM.
 6. **Data.** About 4.5 GB and one overnight download on the laptop, plus the crosscheck. **Recommendation:** yes, after the T21 membership file is reviewed, since the download list comes from it.
+
+## As built (2026-12-01)
+
+- **Detectors:** STRATEGIES Part F v1, in `strategy_engine/events/detectors.py`, with their own registry: they can't be listed in `strategies.yaml`, run by `backtest` or written to the ledger. Four detectors on two timeframes give 8 instances: `orb_break`, `range_break`, `prev_day_break` and `retest_break` (F.4, the H02 entry, added by D38).
+- **History:** `trademind data download --start 2016-01-01 --end <date> --universe universe/nifty100.csv` downloads every member's stints from `--start` with a 60-day warmup margin, plus the configured indices. It works one calendar year per symbol and skips years already stored, so it resumes after a stop or an expired Kite session. That's 170 stocks for 2016-2026.
+- **Daily context** (`daily_trend`, `gap_pct`, previous high and low, returns, averages) comes from the Kite day candles in the day store. That's why the minute history only needs the 60-day margin. A stock without day candles falls back to days built from its minutes, and the chunk's sidecar lists it under `no_day_data`.
+- **Build:** `trademind events build` (default 2016-01-01..2026-04-30) and `trademind events summary`. Each session uses only that day's members (`Universe.tradable_on`) plus NIFTY 50 for market features. In-play selection and the `or_rvol` rank are therefore taken across that day's members.
+- **Storage:** one file per calendar quarter with every detector, `data/events/<year>-Q<n>.parquet`, plus a JSON sidecar. This replaces the per-detector, per-year files in "Output" above. A quarter loads about 5 months of 1-minute data for about 100 stocks, which fits in laptop memory. A quarter is rebuilt only when the universe, the detectors or the config hash change, or with `--rebuild`.
+- **Columns:**
+  - keys, `stop`, `target`, `approved`, `reject_reason`, `universe_id`, `detector_version`;
+  - features prefixed `f_`;
+  - labels `net_r`, `gross_r`, `cost_r`, `exit_reason`, `mfe_r`, `mae_r`, `minutes_held`, `win`.
+- **Directional features are side-adjusted:** positive means in the trade's direction, so one model can learn from longs and shorts together. Examples: `vwap_dist_atr`, `ret_since_open`, `gap_pct_side`, `ret_5d_side`.
+- **The hand-set filters are features:**
+  - `in_play` and `or_rvol_rank`;
+  - `opening_dir_agrees`;
+  - `market_agrees`;
+  - `trend_15m_agrees`, `trend_60m_agrees` (H01) and `daily_trend_agrees`;
+  - `vwap_dist_atr`.
+- **Tests** in `tests/test_events.py` (45):
+  - every Part F condition, each with its own negative test;
+  - causality, both for the detectors and for the features with the day cut;
+  - the events risk profile never limits;
+  - members only, by day;
+  - no leaky columns;
+  - holdout refused;
+  - determinism across chunk boundaries;
+  - the download plan, resume and chunk files.

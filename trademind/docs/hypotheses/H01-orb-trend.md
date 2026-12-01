@@ -1,6 +1,6 @@
 # H01 `orb_trend` v1: opening range breakout with the hourly trend (proposed)
 
-Status: **proposed 2026-12-01, waiting for owner approval.**
+Status: **not built as a strategy (owner, 2026-12-01, D38).** Its rule, `trend_60m` agreeing with the side, is a T24 feature, so the T25 filter tests it.
 - Written before any result for it was looked at.
 - The 2025-05..2026-04 scoreboard was never broken down by `trend_60m`, so this rule was not picked from data.
 

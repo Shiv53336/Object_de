@@ -1,6 +1,6 @@
 # H02 `orb_retest` v1: buy the retest of a broken opening range (proposed)
 
-Status: **proposed 2026-12-01, waiting for owner approval.** Written before any result for it was looked at.
+Status: **not built as a strategy (owner, 2026-12-01, D38).** Its entry is the T24 event detector `retest_break` (STRATEGIES F.4), without the hand-set filters. Written before any result for it was looked at.
 
 Source: STRATEGIES Part E, "Retest entries: instead of entering on the breakout bar, wait for price to return to the broken level and hold."
 
