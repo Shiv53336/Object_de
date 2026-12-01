@@ -6,7 +6,7 @@ import logging
 import os
 import time
 import webbrowser
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -57,9 +57,15 @@ from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
 from trademind.services.patterns.chart import chart_svg, page
+from trademind.services.patterns.select import VERSION as SELECT_VERSION
+from trademind.services.patterns.select import format_report as select_report
+from trademind.services.patterns.select import gate as select_gate
+from trademind.services.patterns.select import settings_hash as select_settings_hash
+from trademind.services.patterns.select import walk_forward as walk_forward_words
 from trademind.services.patterns.swings import ATR_MULT, find_swings
 from trademind.services.patterns.words import LENGTH as WORD_LENGTH
-from trademind.services.patterns.words import symbol_events, word_summary, word_svg
+from trademind.services.patterns.words import SIZE_CUTS, symbol_events, word_summary, word_svg
+from trademind.services.patterns.words import Rule as WordRule
 from trademind.services.strategy_engine.events import build_detectors
 from trademind.services.strategy_engine.registry import available, build_instances
 from trademind.services.strategy_engine.swing import build_swing_instances
@@ -1113,6 +1119,44 @@ def patterns_count(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page("Pattern words (T26 step 2)", [table], note), encoding="utf-8")
     typer.echo(f"\nwrote {path.resolve()}")
+
+
+@patterns_app.command("walkforward")
+def patterns_walkforward(
+    universe: Annotated[str, typer.Option(help="Membership file the occurrences were counted on")]
+    = "universe/nifty100.csv",
+    length: Annotated[int, typer.Option(help="Swings per word (as counted)")] = WORD_LENGTH,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Step 3 (T26, D41): pick words on past years only, take them in the next year, judge all test
+    years together. Records the procedure as one hypothesis in the research ledger."""
+    cfg = load_config(config_dir)
+    path = runtime_paths().data_dir / "patterns" / f"words_{length}.parquet"
+    if not path.exists():
+        typer.echo("error: run `trademind patterns count` first", err=True)
+        raise typer.Exit(2)
+    occ = pd.read_parquet(path)
+    try:
+        u = load_universe_named(cfg, universe)
+        wf = walk_forward_words(occ, cfg.settings.validation.holdout_start)
+    except (TrademindError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    word_settings = {"length": length, "size_cuts": list(SIZE_CUTS), "atr_mult": ATR_MULT,
+                     "rule": asdict(WordRule())}
+    ledger = ResearchLedger(ledger_dir(cfg))
+    first, last = pd.to_datetime(occ["confirmed"]).min().date(), pd.to_datetime(occ["confirmed"]).max().date()
+    sh = select_settings_hash(word_settings)
+    ledger.record_hypothesis(Hypothesis("pattern_words", SELECT_VERSION, "day", sh, u.id),
+                             run_id=f"t26-{sh}", period_start=first, period_end=last, source="parquet")
+    k = ledger.distinct_hypotheses()
+    g = select_gate(wf, k, cfg.settings.validation)
+    typer.echo(f"Walk-forward over {len(wf.years)} test years, long side, {len(occ)} occurrences "
+               f"({first}..{last}), Bonferroni k={k}\n")
+    typer.echo(select_report(wf, g))
+    out = runtime_paths().data_dir / "patterns" / f"walkforward_{length}.parquet"
+    wf.kept.to_parquet(out, index=False)
+    typer.echo(f"\nkept trades written to {out.resolve()}")
 
 
 if __name__ == "__main__":
