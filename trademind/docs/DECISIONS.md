@@ -186,6 +186,20 @@ Build `trademind record` | Order book, aggressor volume and intraday option OI h
 - **Against equal weight:** mean half-year excess +1.39%, but the lower bound is -2.87%. It beat equal weight in 10 of 17 years (needs 12), lagging badly in 2015 (-16 points) and 2016 (-12).
 - **Why it fails the gate:** 32 half-years cannot prove an edge of about 2-3 points a year. That is consistent with the literature: momentum pays on average over decades and goes through multi-year droughts.
 - **Nothing was changed after the result** | Owner decides whether a long-run portfolio approach fits the project's aim | |
+| D53 | 2026-12-01 | **Owner: close the learning loop (T34).** `trademind loop`, run each evening, does the following:
+1. Diagnoses every daily long swing turn (2016+).
+2. Turns the diagnosis into frozen paper variants by fixed rules (`learning/arena.py: generate`):
+   - traps lead to an entry filter (strong close, stop more than 2% away);
+   - a regime gap leads to a market filter on the better side;
+   - moves too small for 2R lead to a 1.5R target or a 40-session hold on the entry rule;
+   - costs above the gross edge lead to a 40-session hold;
+   - the entry and market fixes are combined;
+   - at most 6 new variants a round, plus the control (every turn).
+3. Freezes each variant from the day after it is created, records it in the ledger, and never changes it.
+4. Runs every variant side by side on new days only, as paper.
+5. Scores each one against the control. At 100 closed trades a variant is **retired** unless its day-block lower bound is above 0 at Bonferroni k and its mean beats the control; then it goes to **owner review**.
+
+It also prints each variant's result on the research years for orientation, marked as seen data, not evidence. Nothing reaches real money without the owner | The owner wants a system that learns by itself. Learning from the past again is fishing, because the research years are used up. So the loop learns from new days, in parallel, with fixed rules for adding, retiring and promoting | Owner review of any variant that passes |
 
 ## Findings worth knowing
 

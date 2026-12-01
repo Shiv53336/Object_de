@@ -222,6 +222,16 @@ trademind patterns paper        # after 16:00: downloads today's day candles, li
 - **Recomputed each evening:** the trades are rebuilt from the stored candles every evening, so a missed evening only delays the list.
 - **Before 16:00:** run earlier, it uses data only up to the previous session.
 
+## Closed learning loop (D53): every market evening
+
+```powershell
+trademind loop --write      # after 16:00; downloads today's candles, runs every variant, updates FINDINGS
+```
+
+- **Scoring:** the variants (control, entry filter, market filter, combinations, nearer target, longer hold) are scored only on turns confirmed from the day after they were created.
+- **Judging:** at 100 closed trades a variant is retired, or flagged for owner review.
+- **The "seen 2016-26" columns** are research years already studied: they show what to expect, but they are not evidence.
+
 ## When something fails
 
 | Symptom | Likely cause | Fix |

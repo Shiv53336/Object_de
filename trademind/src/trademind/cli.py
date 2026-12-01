@@ -59,6 +59,7 @@ from trademind.services.fo.signals import (
     per_symbol,
 )
 from trademind.services.instrument_registry.registry import build_instruments
+from trademind.services.learning import arena
 from trademind.services.learning.diagnose import diagnose, fmt, propose
 from trademind.services.learning.ledger import (
     REAL_SOURCES,
@@ -1951,6 +1952,132 @@ def momentum(
     out = runtime_paths().data_dir / "momentum"
     out.mkdir(parents=True, exist_ok=True)
     pm.to_parquet(out / "periods.parquet", index=False)
+
+
+ARENA_START, ARENA_END = "<!-- arena:auto:start -->", "<!-- arena:auto:end -->"
+RESEARCH_END = date(2026, 4, 30)
+
+
+@app.command("loop")
+def closed_loop(
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    download: Annotated[bool, typer.Option(help="Fetch the latest day candles from Kite first")] = True,
+    write: Annotated[bool, typer.Option(help="Also update the closed-loop part of docs/FINDINGS.md")] = False,
+    config_dir: ConfigDir = None,
+) -> None:
+    """T34 closed loop (D53), run each evening after the close: diagnose, turn proposals into frozen
+    paper variants, run them side by side on new days, score them against the control, and retire
+    or flag them for owner review. Paper only."""
+    cfg = load_config(config_dir)
+    v = cfg.settings.validation
+    now = _now()
+    u = load_universe_named(cfg, universe)
+    store = ParquetStore(runtime_paths().bars_dir)
+    root = runtime_paths().data_dir / "arena"
+    symbols = sorted(u.data_symbols())
+    if download:
+        _, _, gateway, directory = _kite(now.date())
+        source = KiteSource(gateway, directory)
+        for sym in [*symbols, cfg.settings.market_symbol]:
+            if sym != cfg.settings.market_symbol and not any(
+                    st.kite_symbol == sym and (st.end is None or st.end >= now.date() - timedelta(days=60))
+                    for st in u.stints):
+                continue
+            try:
+                df = source.get_bars(sym, "day", now.date() - timedelta(days=45), now.date())
+            except KeyError:
+                continue
+            if not df.empty:
+                store.write(sym, "day", df)
+    last_day = now.date() if now.time() >= dtime(16, 0) else now.date() - timedelta(days=1)
+
+    # 1. diagnose the baseline and turn the proposals into variants, frozen from tomorrow
+    words = runtime_paths().data_dir / "patterns" / "words_4.parquet"
+    if not words.exists():
+        typer.echo("error: run `trademind patterns count` first", err=True)
+        raise typer.Exit(2)
+    w = pd.read_parquet(words)
+    w = w[(w["side"] == "LONG") & (pd.to_datetime(w["confirmed"]).dt.year >= 2016)]
+    w = w.assign(market_up=_market_above_sma(cfg, w["confirmed"], 200))
+    base = diagnose(w, "every daily long swing turn (2016+)")
+    path = root / "variants.json"
+    born = last_day + timedelta(days=1)
+    variants = arena.merge(arena.load_variants(path), arena.generate(base, born))
+    arena.save_variants(path, variants)
+    ledger = ResearchLedger(ledger_dir(cfg))
+    for var in variants:
+        if var.name != "control":
+            h = Hypothesis(f"loop_{var.name}", "1", "day", var.key(), u.id)
+            ledger.record_hypothesis(h, run_id=f"d53-{var.created}", source="kite",
+                                     period_start=date.fromisoformat(var.created), period_end=last_day)
+    k = ledger.distinct_hypotheses()
+
+    # 2. the Nifty vs its 200-day average, for the market filters
+    m = store.read(cfg.settings.market_symbol, "day", date(2009, 1, 1), last_day)
+    mc = m.set_index(m["ts"].dt.tz_convert(IST).dt.date)["close"].astype(float)
+    mc = mc[~mc.index.duplicated(keep="last")]
+    sma = mc.rolling(200, min_periods=200).mean()
+    up_map = (mc > sma).where(sma.notna())
+
+    def market_up(d: date) -> bool | None:
+        x = up_map.get(d)
+        return None if x is None or pd.isna(x) else bool(x)
+
+    # 3. forward: every variant on new days only; and the seen research years for expectations
+    first = min(date.fromisoformat(x.created) for x in variants)
+    fwd, past = [], []
+    for sym in symbols:
+        ss = [st for st in u.stints if st.kite_symbol == sym]
+        d = store.read(sym, "day", date(2009, 1, 1), last_day)
+        if d.empty:
+            continue
+        fwd += [r for r in arena.scan(d, sym, cfg, first, variants, market_up)
+                if any(st.covers(r["confirmed"]) for st in ss)]
+        d_old = d[d["ts"].dt.tz_convert(IST).dt.date <= RESEARCH_END]
+        past += [r for r in arena.scan(d_old, sym, cfg, date(2016, 1, 1), variants, market_up)
+                 if any(st.covers(r["confirmed"]) for st in ss)]
+    trades = arena.counted(pd.DataFrame(fwd), variants)
+    sb = arena.scoreboard(trades, variants, k, v.bootstrap_resamples, v.bootstrap_seed)
+    pst = pd.DataFrame(past)
+    pst = pst[pst["status"] == "closed"]
+    seen = pst.groupby("variant")["net_r"].agg(n="count", mean="mean", win=lambda s: (s > 0).mean())
+    root.mkdir(parents=True, exist_ok=True)
+    if len(trades):
+        trades.to_parquet(root / "trades.parquet", index=False)
+    sb.to_parquet(root / "scoreboard.parquet", index=False)
+
+    lines = [f"Closed loop (D53): {len(variants)} variants, data through {last_day}, Bonferroni k={k}", "",
+             "| variant | from | why it exists | seen 2016-26: trades / win / mean R "
+             "| new days: closed / open | win | mean R | vs control | status |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for r in sb.itertuples():
+        s = seen.loc[r.variant] if r.variant in seen.index else None
+        seen_txt = f"{int(s['n'])} / {s['win']:.0%} / {s['mean']:+.3f}" if s is not None else "-"
+        win = "-" if r.closed == 0 else f"{r.win_rate:.0%}"
+        mean = "-" if r.closed == 0 else f"{r.mean_r:+.3f}"
+        vs = "-" if pd.isna(r.vs_control) else f"{r.vs_control:+.3f}"
+        lines.append(f"| {r.variant} | {r.created} | {r.origin} | {seen_txt} | {r.closed} / {r.open} | "
+                     f"{win} | {mean} | {vs} | {r.status} |")
+    lines += ["", "Seen 2016-26 columns are research years already studied: expectations, not evidence. "
+              f"Only the new-day columns count; a variant is judged at {arena.JUDGE_AT} closed trades."]
+    pend = trades[trades["status"] == "pending"] if len(trades) else trades
+    if len(pend):
+        lines += ["", "Paper entries at the next open (stop = swing low; skip if the open is not above the "
+                  "variant's stop rule):"]
+        for (sym, stop), g in pend.groupby(["symbol", "stop"]):
+            lines.append(f"- {sym}: stop {stop:.2f}, variants {', '.join(sorted(g['variant']))}")
+    body = "\n".join(lines)
+    typer.echo(body)
+    if write:
+        fpath = Path(cfg.config_dir).parent / "docs" / "FINDINGS.md"
+        text = fpath.read_text(encoding="utf-8")
+        if ARENA_START not in text:
+            text = text.rstrip("\n") + f"\n\n## Closed loop scoreboard\n\n{ARENA_START}\n{ARENA_END}\n"
+        head, rest = text.split(ARENA_START, 1)
+        _, tail = rest.split(ARENA_END, 1)
+        fpath.write_text(f"{head}{ARENA_START}\n{body}\n{ARENA_END}{tail}", encoding="utf-8", newline="\n")
+        typer.echo(f"\nupdated {fpath.resolve()}")
 
 
 if __name__ == "__main__":
