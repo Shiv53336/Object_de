@@ -134,3 +134,20 @@ Updated by `trademind learn --write` on 2026-12-01 17:35.
 - unstable from year to year (positive in 1 of 11 years). Next: do not trade it; any average comes from a few good years.
 
 <!-- learn:auto:end -->
+
+## Closed loop scoreboard
+
+<!-- arena:auto:start -->
+Closed loop (D53): 6 variants, data through 2026-12-01, Bonferroni k=32
+
+| variant | from | why it exists | seen 2016-26: trades / win / mean R | new days: closed / open | win | mean R | vs control | status |
+|---|---|---|---|---|---|---|---|---|
+| control | 2026-12-02 | every long swing turn (D40) | 13572 / 44% / +0.011 | 0 / 0 | - | - | - | control |
+| entry | 2026-12-02 | entries walk into traps | 7107 / 47% / +0.054 | 0 / 0 | - | - | - | collecting (0/100) |
+| market_down | 2026-12-02 | depends on the market regime | 2847 / 49% / +0.129 | 0 / 0 | - | - | - | collecting (0/100) |
+| entry+market_down | 2026-12-02 | traps and the market regime | 1486 / 54% / +0.196 | 0 / 0 | - | - | - | collecting (0/100) |
+| entry+target1.5 | 2026-12-02 | moves too small for 2R | 7111 / 48% / +0.038 | 0 / 0 | - | - | - | collecting (0/100) |
+| entry+hold40 | 2026-12-02 | moves too small for 2R | 7097 / 44% / +0.107 | 0 / 0 | - | - | - | collecting (0/100) |
+
+Seen 2016-26 columns are research years already studied: expectations, not evidence. Only the new-day columns count; a variant is judged at 100 closed trades.
+<!-- arena:auto:end -->

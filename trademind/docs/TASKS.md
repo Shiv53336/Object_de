@@ -68,6 +68,7 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T31 | Trap-avoiding entry rule on forward paper (D50) | small | built: `trademind patterns paper`; forward test from confirmations on 2026-12-02, judged at 100 closed trades |
 | T32 | Learning loop: findings memory, automatic diagnosis and next-test proposals (D51) | small | done: `docs/FINDINGS.md`, `trademind learn` |
 | T33 | Momentum portfolio on the point-in-time Nifty 100 (D52) | small | run: CAGR 13.7% vs 11.1% equal weight and 10.0% Nifty 50, beat equal weight 10/17 years; fails the strict gate (lower bound -2.87%) |
+| T34 | Closed learning loop: auto-proposed paper variants side by side, scored on new days (D53) | small | built: `trademind loop`; 5 variants plus control from 2026-12-02 (ledger lines 28-32) |
 
 ---
 
