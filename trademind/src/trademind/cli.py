@@ -60,7 +60,7 @@ from trademind.services.ops import preflight as pf
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.intraday import bars_15, symbol_events_15
 from trademind.services.patterns.levels import levels_at
-from trademind.services.patterns.select import STRONG_TOUCHES, fixed_rule, rule_trend_strong
+from trademind.services.patterns.select import MIN_VOTES, STRONG_TOUCHES, fixed_rule, rule_trend_strong, votes
 from trademind.services.patterns.select import VERSION as SELECT_VERSION
 from trademind.services.patterns.select import format_report as select_report
 from trademind.services.patterns.select import gate as select_gate
@@ -1154,6 +1154,25 @@ def _market_above_sma(cfg: AppConfig, days: pd.Series, n: int) -> np.ndarray:
     return up
 
 
+def _stocks_above_sma(occ: pd.DataFrame, n: int) -> np.ndarray:
+    """For each occurrence: did its stock close above its own n-session average on the confirmation
+    day (stored day candles)."""
+    store = ParquetStore(runtime_paths().bars_dir)
+    up = np.zeros(len(occ), dtype=bool)
+    conf = pd.to_datetime(occ["confirmed"]).dt.date.to_numpy()
+    for sym, rows in occ.groupby("symbol").indices.items():
+        d = store.read(str(sym), "day", date(2009, 1, 1), max(conf[rows]))
+        if d.empty:
+            continue
+        close = d["close"].astype(float).to_numpy()
+        sma = pd.Series(close).rolling(n, min_periods=n).mean().to_numpy()
+        days = d["ts"].dt.tz_convert(IST).dt.date.to_numpy()
+        idx = np.searchsorted(days, conf[rows], side="right") - 1
+        ok = idx >= 0
+        up[rows[ok]] = close[idx[ok]] > sma[idx[ok]]
+    return up
+
+
 @patterns_app.command("walkforward")
 def patterns_walkforward(
     universe: Annotated[str, typer.Option(help="Membership file the occurrences were counted on")]
@@ -1162,7 +1181,8 @@ def patterns_walkforward(
     context: Annotated[str, typer.Option(help="none (step 3) | level: split words by whether the turn "
                                          "was at a support or resistance level (step 5, D42) | "
                                          "trend_strong: every long turn with the Nifty above its 200-day "
-                                         "average, at a level with 3+ touches (step 6, D43)")] = "none",
+                                         "average, at a level with 3+ touches (step 6, D43) | votes: "
+                                         "2+ of shape, strong level, stock and market trend (D45)")] = "none",
     timeframe: Annotated[str, typer.Option(help="day | 15minute (both sides, test years from 2019, D44)")]
     = "day",
     config_dir: ConfigDir = None,
@@ -1181,6 +1201,18 @@ def patterns_walkforward(
         if context == "trend_strong":
             occ = occ.assign(market_up=_market_above_sma(cfg, occ["confirmed"], 200))
             wf = fixed_rule(occ, cfg.settings.validation.holdout_start, rule_trend_strong(occ))
+        elif context == "votes":
+            shapes = walk_forward_words(occ, cfg.settings.validation.holdout_start)
+            picks = {y.year: y.picked for y in shapes.years}
+            occ = occ.assign(market_up=_market_above_sma(cfg, occ["confirmed"], 200),
+                             stock_up=_stocks_above_sma(occ, 50))
+            v = votes(occ, picks)
+            wf = fixed_rule(occ, cfg.settings.validation.holdout_start, v["votes"] >= MIN_VOTES)
+            longs = occ["side"] == "LONG"
+            test = pd.to_datetime(occ["confirmed"]).dt.year >= 2016
+            share = v[longs & test][["shape", "level", "stock_up", "market_up"]].mean()
+            typer.echo("share of long turns (test years) with each vote: "
+                       + ", ".join(f"{k} {x:.0%}" for k, x in share.items()))
         else:
             intraday = timeframe != "day"
             wf = walk_forward_words(occ, cfg.settings.validation.holdout_start, context,
@@ -1197,6 +1229,9 @@ def patterns_walkforward(
         word_settings |= {"timeframe": timeframe, "sides": ["LONG", "SHORT"], "first_test_year": 2019}
     if context == "trend_strong":
         word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200}
+    if context == "votes":
+        word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200, "stock_sma": 50,
+                          "min_votes": MIN_VOTES}
     ledger = ResearchLedger(ledger_dir(cfg))
     first, last = pd.to_datetime(occ["confirmed"]).min().date(), pd.to_datetime(occ["confirmed"]).max().date()
     sh = select_settings_hash(word_settings)

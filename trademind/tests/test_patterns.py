@@ -381,3 +381,14 @@ def test_intraday_events_enter_same_day_in_window_and_ignore_later_bars() -> Non
     cut = pd.DataFrame(symbol_events_15(b.iloc[: len(b) - 25 * 5], "X", _cfg()))
     m = cut.merge(ev, on=["ts", "word", "side"], suffixes=("", "_full"))
     assert len(m) == len(cut) and (m["net_r"] - m["net_r_full"]).abs().max() < 1e-12
+
+
+# ---- confluence voting (D45) ----------------------------------------------------------------
+
+def test_votes_count_four_signals() -> None:
+    occ = pd.DataFrame({"confirmed": [date(2017, 3, 1), date(2017, 3, 2), date(2018, 1, 5)],
+                        "word": ["A", "B", "A"], "level_touches": [2, 0, 1],
+                        "stock_up": [True, False, True], "market_up": [True, False, False]})
+    v = sel.votes(occ, {2017: ["A"], 2018: []})
+    assert list(v["shape"]) == [True, False, False]          # 2018 picked nothing
+    assert list(v["votes"]) == [4, 0, 1]
