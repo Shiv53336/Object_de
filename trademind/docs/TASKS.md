@@ -65,6 +65,7 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T28 | Record live market data: depth, tick delta, option chain OI | design first | approved (D48) and built: `trademind record`; connection test on 2026-12-01 after the close passed (96 stocks, 246 options); first full market day next |
 | T29 | Daily OI and PCR history from NSE F&O bhavcopy | small | built (`data fo-download`, 2016-2026) and tested (D46): long build-up, PCR mood and OI gainer days all FAIL; long build-up closest (+0.047R, better than baseline 9/11 years); its holdout look (D47) FAILED: -0.231R, win rate 33.8% |
 | T30 | Expiry-day straddles on daily option prices (D49) | small | run: long straddles lose; BANKNIFTY short open-to-close passes research (+12.2% of premium, lower bound +1.9%) |
+| T31 | Trap-avoiding entry rule on forward paper (D50) | small | built: `trademind patterns paper`; forward test from confirmations on 2026-12-02, judged at 100 closed trades |
 
 ---
 

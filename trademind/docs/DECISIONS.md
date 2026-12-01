@@ -150,6 +150,14 @@ Build `trademind record` | Order book, aggressor volume and intraday option OI h
 - **Short open-to-close, NIFTY:** +8.6% of premium, lower bound -2.0%, 9/11 years: fails narrowly.
 - **Short overnight, both indices:** fail (+5.6% NIFTY, +8.9% BANKNIFTY; lower bounds below 0).
 - **Nothing was changed after the results** | Owner decides the next step for the BANKNIFTY short straddle. Every short straddle has unlimited loss on a gap day |
+| D50 | 2026-12-01 | **Owner: freeze a trap-avoiding entry rule and judge it on forward paper only** (`pattern_words+entry_filter`, v1).
+- **Why:** a diagnosis of every daily long swing turn (2016..2026-04, 13,634 trades) found 29.9% were traps (stopped without ever reaching +0.5R, -1.09R each) and only 4.7% give-backs, so the entry is the main problem. Two facts known at entry warned of traps: a weak close on the confirmation day (37.1% traps, against 27.5% for a strong close) and a stop under 2% away (45.8%). They were found by looking at all those years, so the past is no longer a fair test.
+- **The rule:** every daily long swing turn of D40 (a complete 4-letter word), taken only if:
+  - the confirmation day closed in the top third of its range, `(close - low) / (high - low) >= 2/3`;
+  - at the next open, the stop (the swing low) is more than 2% below the open.
+- **Unchanged from D40:** next-open entry, 2R target, 20 sessions, delivery costs, Nifty 100 members on the confirmation day.
+- **Forward paper:** from confirmations on 2026-12-02. `trademind patterns paper` runs each evening after the close, downloads the day's candles, lists tomorrow's entries and marks the open trades. Paper only.
+- **Judging:** after 100 closed trades (about 6-8 weeks at about 2-3 a day). Pass if the mean net R is above 0 and the day-block bootstrap lower bound is above 0 at Bonferroni k; otherwise drop it. Nothing changes in between | The past years have been looked at, so only new days can test the rule honestly. Forward paper costs nothing but time. **Ledger line 26:** a dry run of the command from 2026-11-02 (November 2026: after the holdout window, not research data) recorded a hypothesis with that start date before the command was limited to the D50 start. It stays, and makes k one larger. That dry run showed 14 closed trades, 64% won, +0.84R mean: too few to judge, and not part of the D50 count | 100 closed trades |
 
 ## Findings worth knowing
 

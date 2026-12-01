@@ -84,6 +84,10 @@ from trademind.services.paper_broker.costs import slippage_fraction
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.intraday import bars_15, symbol_events_15
 from trademind.services.patterns.levels import levels_at
+from trademind.services.patterns.paper import MIN_CLOSE_LOC as FP_MIN_CLOSE_LOC
+from trademind.services.patterns.paper import MIN_STOP_PCT as FP_MIN_STOP_PCT
+from trademind.services.patterns.paper import scan as fp_scan
+from trademind.services.patterns.paper import summary as fp_summary
 from trademind.services.patterns.select import MIN_VOTES, STRONG_TOUCHES, fixed_rule, rule_trend_strong, votes
 from trademind.services.patterns.select import VERSION as SELECT_VERSION
 from trademind.services.patterns.select import format_report as select_report
@@ -1488,6 +1492,76 @@ def patterns_holdout(
     typer.echo(f"exits: {kept['exit_reason'].value_counts().to_dict()}")
     verdict = "PASS" if passed else "FAIL"
     typer.echo(f"\nVERDICT: {verdict} (needs {v.min_holdout_trades}+ trades and mean > 0)")
+
+
+D50_START = "2026-12-02"
+
+
+@patterns_app.command("paper")
+def patterns_paper(
+    since: Annotated[str, typer.Option(help="First confirmation date of the forward test (D50)")]
+    = D50_START,
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    download: Annotated[bool, typer.Option(help="Fetch the latest day candles from Kite first")] = True,
+    config_dir: ConfigDir = None,
+) -> None:
+    """D50 forward paper, run each evening after the close: tomorrow's entries (strong close, stop
+    more than 2% away), open trades marked at the close, and the closed-trade record. Paper only."""
+    cfg = load_config(config_dir)
+    start = _date(since)
+    now = _now()
+    u = load_universe_named(cfg, universe)
+    symbols = sorted({st.kite_symbol for st in u.stints if st.kite_symbol
+                      and st.start <= now.date() and (st.end is None or st.end >= start)})
+    store = ParquetStore(runtime_paths().bars_dir)
+    if download:
+        _, _, gateway, directory = _kite(now.date())
+        source = KiteSource(gateway, directory)
+        for sym in symbols:
+            try:
+                df = source.get_bars(sym, "day", now.date() - timedelta(days=45), now.date())
+            except KeyError:
+                continue
+            if not df.empty:
+                store.write(sym, "day", df)
+    # today's candle is only final after the close
+    last_day = now.date() if now.time() >= dtime(16, 0) else now.date() - timedelta(days=1)
+    rows = []
+    for sym in symbols:
+        d = store.read(sym, "day", date(2023, 1, 1), last_day)
+        if d.empty:
+            continue
+        ss = [st for st in u.stints if st.kite_symbol == sym]
+        rows += [r for r in fp_scan(d, sym, cfg, start) if any(st.covers(r["confirmed"]) for st in ss)]
+    ev = pd.DataFrame(rows)
+    out_dir = runtime_paths().data_dir / "paper_patterns"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ledger = ResearchLedger(ledger_dir(cfg))
+    sh = select_settings_hash({"rule": asdict(WordRule()), "min_close_loc": FP_MIN_CLOSE_LOC,
+                               "min_stop_pct": FP_MIN_STOP_PCT, "since": since})
+    if since == D50_START:  # other start dates are looks at the past, not the forward test
+        ledger.record_hypothesis(Hypothesis("pattern_words+entry_filter", "1", "day", sh, u.id),
+                                 run_id=f"d50-{sh}", period_start=start, period_end=last_day, source="kite")
+    typer.echo(f"D50 forward paper, confirmations from {since}, data through {last_day}")
+    if ev.empty:
+        typer.echo("no swing turns yet")
+        return
+    ev.to_parquet(out_dir / "trades.parquet", index=False)
+    pend = ev[ev["status"] == "pending"]
+    typer.echo(f"\nBuy at the next open ({len(pend)}):")
+    for r in pend.itertuples():
+        typer.echo(f"  {r.symbol}: stop {r.stop:.2f} (take only if the open is more than 2% above it), "
+                   f"target 2R from the fill, exit after 20 sessions")
+    opn = ev[ev["status"] == "open"]
+    typer.echo(f"\nOpen ({len(opn)}):")
+    for r in opn.itertuples():
+        typer.echo(f"  {r.symbol}: in {r.entry_date} at {r.entry:.2f}, stop {r.stop:.2f}, "
+                   f"target {r.target:.2f}, now {r.net_r:+.2f}R after {r.days_held} sessions")
+    s = fp_summary(ev)
+    skipped = ev[ev["status"] == "skipped"]["why"].str.split(" ").str[0].value_counts().to_dict()
+    typer.echo(f"\nClosed: {s['closed']} trades, win rate {s['win_rate']:.0%}, mean {s['mean_r']:+.3f}R, "
+               f"total {s['sum_r']:+.1f}R (judged at 100, D50). Skipped turns: {skipped}")
 
 
 @patterns_app.command("walkforward")
