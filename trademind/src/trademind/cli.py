@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, NoReturn
 
+import numpy as np
 import pandas as pd
 import typer
 import yaml
@@ -58,6 +59,7 @@ from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.levels import levels_at
+from trademind.services.patterns.select import STRONG_TOUCHES, fixed_rule, rule_trend_strong
 from trademind.services.patterns.select import VERSION as SELECT_VERSION
 from trademind.services.patterns.select import format_report as select_report
 from trademind.services.patterns.select import gate as select_gate
@@ -1128,13 +1130,33 @@ def patterns_count(
     typer.echo(f"\nwrote {path.resolve()}")
 
 
+def _market_above_sma(cfg: AppConfig, days: pd.Series, n: int) -> np.ndarray:
+    """For each date: did the market symbol close above its n-session average that day (from stored
+    day candles; the last session on or before the date)."""
+    store = ParquetStore(runtime_paths().bars_dir)
+    m = store.read(cfg.settings.market_symbol, "day", date(2000, 1, 1), max(pd.to_datetime(days)).date())
+    if m.empty:
+        typer.echo(f"error: no day candles for {cfg.settings.market_symbol}", err=True)
+        raise typer.Exit(2)
+    close = m["close"].astype(float).to_numpy()
+    sma = pd.Series(close).rolling(n, min_periods=n).mean().to_numpy()
+    m_days = m["ts"].dt.tz_convert(IST).dt.date.to_numpy()
+    idx = np.searchsorted(m_days, pd.to_datetime(days).dt.date.to_numpy(), side="right") - 1
+    ok = idx >= 0
+    up = np.zeros(len(days), dtype=bool)
+    up[ok] = close[idx[ok]] > sma[idx[ok]]
+    return up
+
+
 @patterns_app.command("walkforward")
 def patterns_walkforward(
     universe: Annotated[str, typer.Option(help="Membership file the occurrences were counted on")]
     = "universe/nifty100.csv",
     length: Annotated[int, typer.Option(help="Swings per word (as counted)")] = WORD_LENGTH,
     context: Annotated[str, typer.Option(help="none (step 3) | level: split words by whether the turn "
-                                         "was at a support or resistance level (step 5, D42)")] = "none",
+                                         "was at a support or resistance level (step 5, D42) | "
+                                         "trend_strong: every long turn with the Nifty above its 200-day "
+                                         "average, at a level with 3+ touches (step 6, D43)")] = "none",
     config_dir: ConfigDir = None,
 ) -> None:
     """Step 3 (T26, D41): pick words on past years only, take them in the next year, judge all test
@@ -1147,7 +1169,11 @@ def patterns_walkforward(
     occ = pd.read_parquet(path)
     try:
         u = load_universe_named(cfg, universe)
-        wf = walk_forward_words(occ, cfg.settings.validation.holdout_start, context)
+        if context == "trend_strong":
+            occ = occ.assign(market_up=_market_above_sma(cfg, occ["confirmed"], 200))
+            wf = fixed_rule(occ, cfg.settings.validation.holdout_start, rule_trend_strong(occ))
+        else:
+            wf = walk_forward_words(occ, cfg.settings.validation.holdout_start, context)
     except (TrademindError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
@@ -1155,6 +1181,8 @@ def patterns_walkforward(
                      "rule": asdict(WordRule())}
     if context != "none":  # step 3's hypothesis key stays as it was recorded
         word_settings["context"] = context
+    if context == "trend_strong":
+        word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200}
     ledger = ResearchLedger(ledger_dir(cfg))
     first, last = pd.to_datetime(occ["confirmed"]).min().date(), pd.to_datetime(occ["confirmed"]).max().date()
     sh = select_settings_hash(word_settings)

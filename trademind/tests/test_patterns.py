@@ -315,3 +315,20 @@ def test_level_context_splits_words() -> None:
     assert list(sel.with_context(occ, "none")["word"]) == ["A", "A"]
     with pytest.raises(ValueError):
         sel.with_context(occ, "moon")
+
+
+# ---- step 6: market trend and strong levels (D43) ------------------------------------------
+
+def test_fixed_rule_keeps_only_its_occurrences_and_compares_with_all_longs() -> None:
+    occ = occurrences(True, years=range(2014, 2019))
+    rng = np.random.default_rng(4)
+    occ["market_up"] = rng.random(len(occ)) < 0.6
+    occ["level_touches"] = rng.integers(0, 4, len(occ))
+    keep = sel.rule_trend_strong(occ)
+    wf = sel.fixed_rule(occ, date(2026, 5, 1), keep)
+    longs = occ[occ["side"] == "LONG"]
+    y16 = longs[pd.to_datetime(longs["confirmed"]).dt.year == 2016]
+    (t16,) = [y for y in wf.years if y.year == 2016]
+    assert t16.all_n == len(y16) and t16.kept_n == int(sel.rule_trend_strong(y16).sum())
+    assert wf.kept["market_up"].all() and (wf.kept["level_touches"] >= 2).all()
+    assert [y.year for y in wf.years] == [2016, 2017, 2018]
