@@ -59,6 +59,7 @@ from trademind.services.fo.signals import (
     per_symbol,
 )
 from trademind.services.instrument_registry.registry import build_instruments
+from trademind.services.learning.diagnose import diagnose, fmt, propose
 from trademind.services.learning.ledger import (
     REAL_SOURCES,
     Hypothesis,
@@ -1776,6 +1777,95 @@ def options_expiry(
     typer.echo("\nMean net % of premium by year:\n")
     typer.echo((by_year * 100).round(1).to_string())
     typer.echo(f"\ntrades written to {dest.resolve()}")
+
+
+LEARN_START, LEARN_END = "<!-- learn:auto:start -->", "<!-- learn:auto:end -->"
+
+
+def _learn_sets(cfg: AppConfig) -> list[tuple[str, pd.DataFrame]]:
+    """Every saved trade set: the baselines, each walk-forward pick, the holdout look, the expiry
+    straddles and the forward paper. Daily sets get MFE from the daily occurrence table."""
+    root = runtime_paths().data_dir
+    out: list[tuple[str, pd.DataFrame]] = []
+    words = root / "patterns" / "words_4.parquet"
+    base = None
+    if words.exists():
+        w = pd.read_parquet(words)
+        w = w[(w["side"] == "LONG") & (pd.to_datetime(w["confirmed"]).dt.year >= 2016)]
+        w = w.assign(market_up=_market_above_sma(cfg, w["confirmed"], 200))
+        base = w
+        out.append(("daily: every long swing turn (2016+)", w))
+    names = {
+        "none": "daily: shapes picked walk-forward (D41)",
+        "level": "daily: shapes + levels (D42)",
+        "trend_strong": "daily: Nifty uptrend + strong level (D43)",
+        "votes": "daily: 2+ of 4 votes (D45)",
+        "oi_buildup": "daily: + futures long build-up (D46 A)",
+        "pcr_mood": "daily: + Nifty PCR mood (D46 B)",
+    }
+    for ctx, label in names.items():
+        f = root / "patterns" / f"walkforward_4_{ctx}.parquet"
+        if f.exists() and base is not None:
+            k = pd.read_parquet(f)[["symbol", "confirmed", "side", "net_r"]]
+            k["confirmed"] = pd.to_datetime(k["confirmed"]).dt.date
+            b = base.assign(confirmed=pd.to_datetime(base["confirmed"]).dt.date)
+            m = k.merge(b.drop(columns=["net_r"]), on=["symbol", "confirmed", "side"], how="left")
+            out.append((label, m.drop_duplicates(["symbol", "confirmed", "side"])))
+    more = [(root / "patterns" / "holdout_oi_buildup.parquet", "holdout May-Oct 2026: long build-up (D47)"),
+            (root / "patterns" / "words_4_15minute.parquet", "15-minute: every swing turn (D44)")]
+    for f, label in more:
+        if f.exists():
+            out.append((label, pd.read_parquet(f)))
+    exp = root / "fo" / "expiry_trades.parquet"
+    if exp.exists():
+        e = pd.read_parquet(exp)
+        for (sym, test), g in e.groupby(["symbol", "test"]):
+            out.append((f"expiry {sym} {test} (D49, % of premium)", g.assign(net_r=g["net_pct"])))
+    paper = root / "paper_patterns" / "trades.parquet"
+    if paper.exists():
+        p = pd.read_parquet(paper)
+        p = p[(p["status"] == "closed") & (pd.to_datetime(p["confirmed"]).dt.date >= _date(D50_START))]
+        if len(p):
+            out.append(("forward paper: entry rule (D50)", p))
+    return out
+
+
+@app.command("learn")
+def learn(
+    write: Annotated[bool, typer.Option(help="Also update the automatic part of docs/FINDINGS.md")] = False,
+    config_dir: ConfigDir = None,
+) -> None:
+    """T32 learning loop: diagnose every saved test (edge before and after costs, traps, give-backs,
+    regime, decay, stability) and propose the next test by fixed rules. Proposals go to the owner."""
+    cfg = load_config(config_dir)
+    rows, notes = [], []
+    for label, df in _learn_sets(cfg):
+        d = diagnose(df, label)
+        pos, tot = d.positive_years
+        rows.append(f"| {label} | {d.n} | {d.win_rate:.0%} | {fmt(d.gross_r)} | {fmt(d.cost_r)} | "
+                    f"{fmt(d.net_r)} | {fmt(d.trap, '%')} | {fmt(d.giveback, '%')} | {pos}/{tot} | "
+                    f"{fmt(d.up_r)} / {fmt(d.down_r)} |")
+        props = propose(d)
+        if props:
+            notes.append(f"**{label}**")
+            notes += [f"- {p.problem} ({p.evidence}). Next: {p.next_test}." for p in props]
+            notes.append("")
+    table = ["| test | trades | win rate | gross R | cost R | net R | traps | give-backs | positive years "
+             "| net R, Nifty up / down |", "|---|---|---|---|---|---|---|---|---|---|", *rows]
+    body = "\n".join(table + ["", "### What the rules say to try next", "", *notes])
+    typer.echo(body)
+    if write:
+        path = Path(cfg.config_dir).parent / "docs" / "FINDINGS.md"
+        text = path.read_text(encoding="utf-8")
+        if LEARN_START not in text or LEARN_END not in text:
+            typer.echo(f"error: {path} has no automatic section markers", err=True)
+            raise typer.Exit(2)
+        head, rest = text.split(LEARN_START, 1)
+        _, tail = rest.split(LEARN_END, 1)
+        stamp = f"Updated by `trademind learn --write` on {_now():%Y-%m-%d %H:%M}.\n\n"
+        new = f"{head}{LEARN_START}\n{stamp}{body}\n{LEARN_END}{tail}"
+        path.write_text(new, encoding="utf-8", newline="\n")
+        typer.echo(f"\nupdated {path.resolve()}")
 
 
 if __name__ == "__main__":
