@@ -64,7 +64,7 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Each occurrence** records `level_touches`: earlier turns within 0.5 ATR of its last pivot, as visible on the confirmation day.
 - **Words are split** into `@L` (1 or more touches) and `@-` (none).
 - **Unchanged from D41:** picking, embargo, pass rules and the measuring trade.
-- **Ledger:** a new hypothesis, `pattern_words+level` | Tests the owner's idea that a turn at a level a trader would draw is worth more than the same shape in empty space. One yes/no split keeps words common enough to judge | Result recorded below when run |
+- **Ledger:** a new hypothesis, `pattern_words+level` | Tests the owner's idea that a turn at a level a trader would draw is worth more than the same shape in empty space. One yes/no split keeps words common enough to judge. **Result: FAIL.** 487 trades, win rate 45.6%, mean net R +0.070 (step 3: +0.026), max drawdown 26.8R (step 3: 53.7R); lower bound -0.079 at k=13; positive in 6/11 years; better than all longs in 7/11; 2024, 2025 and 2026 negative again. The level test barely separates: 72% of swing lows have an earlier turn within 0.5 ATR in the past year, and over all longs mean net R is -0.006 at a level against +0.010 without. Nothing was changed after the result | A stricter level (for example 3+ touches) or a market-trend split is a new hypothesis and counts again |
 
 ## Findings worth knowing
 
