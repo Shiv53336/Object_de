@@ -58,6 +58,8 @@ from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.swings import ATR_MULT, find_swings
+from trademind.services.patterns.words import LENGTH as WORD_LENGTH
+from trademind.services.patterns.words import symbol_events, word_summary, word_svg
 from trademind.services.strategy_engine.events import build_detectors
 from trademind.services.strategy_engine.registry import available, build_instances
 from trademind.services.strategy_engine.swing import build_swing_instances
@@ -1044,6 +1046,73 @@ def patterns_chart(
             "has reversed by the threshold, so the harness never uses a turn before it was visible.")
     path.write_text(page("Swing points (T26 step 1)", charts, note), encoding="utf-8")
     typer.echo(f"wrote {path.resolve()}")
+
+
+@patterns_app.command("count")
+def patterns_count(
+    start: Annotated[str, typer.Option(help="First confirmation date, YYYY-MM-DD")] = "2010-01-01",
+    end: Annotated[str, typer.Option(help="Last date (before the holdout)")] = "2026-04-30",
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    length: Annotated[int, typer.Option(help="Swings per word")] = WORD_LENGTH,
+    min_count: Annotated[int, typer.Option(help="Show words seen at least this often")] = 200,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Step 2 (T26): every pattern word on daily charts of index members, with the fixed measuring
+    trade after costs (D40). Descriptive only: picking patterns is step 3, on unseen years."""
+    cfg = load_config(config_dir)
+    try:
+        check_split(cfg, _date(start), _date(end), "research")
+        u = load_universe_named(cfg, universe)
+    except (TrademindError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    store = ParquetStore(runtime_paths().bars_dir)
+    a, b = _date(start), _date(end)
+    rows: list[dict] = []
+    stints: dict[str, list] = {}
+    for st in u.stints:
+        if st.kite_symbol:
+            stints.setdefault(st.kite_symbol, []).append(st)
+    for sym, ss in sorted(stints.items()):
+        d = store.read(sym, "day", date(2009, 1, 1), b)
+        if d.empty:
+            continue
+        for ev in symbol_events(d, sym, cfg, length):
+            if a <= ev["confirmed"] <= b and any(st.covers(ev["confirmed"]) for st in ss):
+                rows.append(ev)
+    ev = pd.DataFrame(rows)
+    if ev.empty:
+        typer.echo("no events: download day candles first")
+        raise typer.Exit(1)
+    out_dir = runtime_paths().data_dir / "patterns"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ev.to_parquet(out_dir / f"words_{length}.parquet", index=False)
+    summ = word_summary(ev)
+    top = summ[summ["n"] >= min_count]
+    base = ev.groupby("side")["net_r"].agg(["count", "mean"])
+    typer.echo(f"{len(ev)} occurrences, {summ['word'].nunique()} distinct words, {ev['symbol'].nunique()} "
+               f"stocks, {a}..{b}")
+    for side, r in base.iterrows():
+        typer.echo(f"all {side}: {int(r['count'])} trades, mean net R {r['mean']:+.3f}")
+    typer.echo(f"\n{len(top)} word/side pairs seen at least {min_count} times:\n")
+    typer.echo(top.to_string(index=False, float_format=lambda x: f"{x:+.3f}"))
+    html_rows = "".join(
+        f"<tr><td>{word_svg(r.word, r.side)}</td><td><code>{r.word}</code></td><td>{r.side}</td>"
+        f"<td>{r.n}</td><td>{r.stocks}</td><td>{r.win_rate:.1%}</td><td>{r.net_r:+.3f}</td>"
+        f"<td>{r.positive_years}</td><td>{r.net_r_from_2016:+.3f}</td></tr>"
+        for r in top.itertuples())
+    table = ("<table><tr><th>shape</th><th>word</th><th>side</th><th>times</th><th>stocks</th>"
+             "<th>win rate</th><th>mean net R</th><th>positive years</th><th>net R from 2016</th></tr>"
+             f"{html_rows}</table>")
+    note = (f"Daily charts, Nifty 100 members on each day, {a}..{b}. Each word is the last {length} swings "
+            "(HH/LH/HL/LL and size: 1 small, 2 medium, 3 large, in ATR). Measured by one fixed trade: next "
+            "open, stop at the last swing, 2R target, 20 days, delivery costs. Descriptive only: nothing "
+            "here is picked yet.")
+    path = runtime_paths().data_dir / "charts" / f"words_{length}.html"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page("Pattern words (T26 step 2)", [table], note), encoding="utf-8")
+    typer.echo(f"\nwrote {path.resolve()}")
 
 
 if __name__ == "__main__":

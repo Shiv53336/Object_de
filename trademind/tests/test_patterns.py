@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.swings import atr, find_swings, swings_frame
@@ -86,3 +87,98 @@ def test_swings_frame_and_chart() -> None:
     svg = chart_svg(df, find_swings(h, lo, c), "TEST <1>")
     assert svg.count("<circle") == len(sw) and "TEST &lt;1&gt;" in svg
     assert "<!doctype html>" in page("t", [svg], "note")
+
+
+# ---- step 2: words and the fixed measuring rule (D40) ---------------------------------------
+
+from trademind.services.patterns.swings import Pivot  # noqa: E402
+from trademind.services.patterns.words import (  # noqa: E402
+    Rule,
+    letters,
+    simulate,
+    size_class,
+    symbol_events,
+    word_summary,
+    word_svg,
+)
+
+
+def ohlc(rows):
+    a = np.asarray(rows, dtype=float)
+    return a[:, 0], a[:, 1], a[:, 2], a[:, 3]
+
+
+def test_size_classes() -> None:
+    assert [size_class(m, 1.0) for m in (2.5, 3.99, 4.0, 7.0, 7.01, 12)] == [1, 1, 2, 2, 3, 3]
+
+
+def test_letters_need_labels_and_atr() -> None:
+    piv = [Pivot("L", 1, 100, 3, ""), Pivot("H", 5, 110, 7, ""), Pivot("L", 8, 104, 10, "HL"),
+           Pivot("H", 12, 112, 14, "HH")]
+    a = np.full(20, 2.0)
+    assert letters(piv, a) == [None, None, "HL1", "HH2"]   # 6/2 = 3 small, 8/2 = 4 medium
+
+
+def _sim(rows, long=True, stop=95.0, **kw):
+    return simulate(*ohlc(rows), 0, long, stop, Rule(**kw), 0.0, _cfg())
+
+
+def _cfg():
+    from trademind.shared.config import load_config
+    return load_config("config")
+
+
+def test_measure_target_stop_time_and_gaps() -> None:
+    # entry 100, risk 5, target 110
+    t = _sim([(100, 104, 99, 103), (103, 111, 102, 108)])
+    assert t["exit_reason"] == "TARGET" and t["exit"] == 110 and t["gross_r"] == pytest.approx(2.0)
+    t = _sim([(100, 104, 94, 96)])                                   # stop on the entry day
+    assert t["exit_reason"] == "STOP" and t["gross_r"] == pytest.approx(-1.0)
+    t = _sim([(100, 112, 94, 100)])                                  # both in one day: stop first
+    assert t["exit_reason"] == "STOP"
+    t = _sim([(100, 101, 99, 100), (90, 92, 88, 91)])                # gap through the stop
+    assert t["exit_reason"] == "STOP" and t["exit"] == 90 and t["gross_r"] == pytest.approx(-2.0)
+    t = _sim([(100, 101, 99, 100), (115, 116, 114, 115)])            # gap through the target
+    assert t["exit_reason"] == "TARGET" and t["exit"] == 115
+    t = _sim([(100, 101, 99, 100)] * 25, max_hold=20)                # time limit at day 20's close
+    assert t["exit_reason"] == "TIME" and t["days_held"] == 20
+    t = _sim([(100, 101, 99, 100)] * 5)                              # data ends first
+    assert t["exit_reason"] == "PERIOD_END" and t["days_held"] == 5
+    assert _sim([(94, 95, 93, 94)]) is None                          # opens beyond the stop
+    t = _sim([(100, 101, 89, 90)], long=False, stop=105.0)           # short: target 90
+    assert t["exit_reason"] == "TARGET" and t["gross_r"] == pytest.approx(2.0)
+    assert t["net_r"] < t["gross_r"] and t["cost_r"] > 0
+
+
+def _random_daily(n=900, seed=5):
+    rng = np.random.default_rng(seed)
+    c = 500 * np.exp(np.cumsum(rng.normal(0, 0.018, n)))
+    o = c * (1 + rng.normal(0, 0.004, n))
+    h = np.maximum(o, c) * (1 + rng.uniform(0.001, 0.015, n))
+    lo = np.minimum(o, c) * (1 - rng.uniform(0.001, 0.015, n))
+    ts = pd.bdate_range("2012-01-02", periods=n, tz="Asia/Kolkata")
+    return pd.DataFrame({"ts": ts, "open": o, "high": h, "low": lo, "close": c})
+
+
+def test_events_use_only_data_known_at_confirmation() -> None:
+    """A word and its trade don't change when later bars are cut off, except a trade that then
+    runs into the end of the data."""
+    d = _random_daily()
+    full = pd.DataFrame(symbol_events(d, "X", _cfg()))
+    assert len(full) > 20 and set(full["side"]) == {"LONG", "SHORT"}
+    cut_at = len(d) - 200
+    cut = pd.DataFrame(symbol_events(d.iloc[:cut_at], "X", _cfg()))
+    last_day = d["ts"].dt.date.iloc[cut_at - 1]
+    done = cut[cut["exit_reason"] != "PERIOD_END"]
+    merged = done.merge(full, on=["confirmed", "word", "side"], suffixes=("", "_full"))
+    assert len(merged) == len(done)
+    assert (merged["net_r"] - merged["net_r_full"]).abs().max() < 1e-12
+    assert (pd.to_datetime(cut["confirmed"]).dt.date <= last_day).all()
+
+
+def test_word_summary_and_picture() -> None:
+    ev = pd.DataFrame(symbol_events(_random_daily(), "X", _cfg()))
+    s = word_summary(ev)
+    assert s["n"].sum() == len(ev) and {"word", "side", "net_r", "positive_years"} <= set(s.columns)
+    svg = word_svg("LL3 LH2 HL1 HH2", "LONG")
+    assert svg.count(",") == 5 and 'class="up"' in svg

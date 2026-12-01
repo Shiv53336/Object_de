@@ -23,6 +23,8 @@ body { background:var(--bg); color:var(--fg); font:14px system-ui, sans-serif; m
 .up { stroke:var(--up); fill:var(--up); } .dn { stroke:var(--dn); fill:var(--dn); }
 .zz { fill:none; stroke:var(--zz); stroke-width:1.6; } .ph { fill:var(--dn); } .pl { fill:var(--up); }
 .lab { fill:var(--fg); font-size:11px; font-weight:600; } section { margin-bottom:28px; }
+table { border-collapse:collapse; }
+td, th { padding:4px 10px; border-bottom:1px solid var(--grid); text-align:left; }
 """
 
 
