@@ -211,6 +211,17 @@ trademind record       # leave it running until 15:40; Ctrl+C stops it cleanly
 - **No orders:** it is read-only and places nothing.
 - **First test:** after about 40 recorded days, the first test is specified with fixed rules (D48).
 
+## Forward paper for the entry rule (D50): every market evening
+
+```powershell
+trademind login                 # if not already logged in today
+trademind patterns paper        # after 16:00: downloads today's day candles, lists tomorrow's entries
+```
+
+- **What it shows:** the stocks to buy at the next open (paper), the open trades marked at the close, and the closed-trade record.
+- **Recomputed each evening:** the trades are rebuilt from the stored candles every evening, so a missed evening only delays the list.
+- **Before 16:00:** run earlier, it uses data only up to the previous session.
+
 ## When something fails
 
 | Symptom | Likely cause | Fix |

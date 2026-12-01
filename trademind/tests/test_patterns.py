@@ -392,3 +392,34 @@ def test_votes_count_four_signals() -> None:
     v = sel.votes(occ, {2017: ["A"], 2018: []})
     assert list(v["shape"]) == [True, False, False]          # 2018 picked nothing
     assert list(v["votes"]) == [4, 0, 1]
+
+
+# ---- D50 forward paper scan ---------------------------------------------------------------
+
+from trademind.services.patterns import paper as fp  # noqa: E402
+
+
+def test_paper_scan_applies_the_entry_rule() -> None:
+    d = _random_daily(n=1200, seed=11)
+    since = d["ts"].dt.date.iloc[400]
+    rows = pd.DataFrame(fp.scan(d, "X", _cfg(), since))
+    taken = rows[rows["status"].isin(["open", "closed"])]
+    assert len(taken) >= 5 and (rows["status"] == "skipped").any()
+    assert (taken["close_loc"] >= 2 / 3).all() and (taken["stop_pct"] > 2).all()
+    weak = rows[rows["why"] == "weak close"]
+    assert (weak["close_loc"] < 2 / 3).all()
+    assert (pd.to_datetime(rows["confirmed"]).dt.date >= since).all()
+
+
+def test_paper_scan_pending_on_last_day_and_stable_history() -> None:
+    d = _random_daily(n=1200, seed=11)
+    since = d["ts"].dt.date.iloc[400]
+    full = pd.DataFrame(fp.scan(d, "X", _cfg(), since))
+    strong = full[full["status"].isin(["open", "closed"])].iloc[3]
+    cut_at = int(np.flatnonzero(d["ts"].dt.date.to_numpy() == strong["confirmed"])[0]) + 1
+    cut = pd.DataFrame(fp.scan(d.iloc[:cut_at], "X", _cfg(), since))
+    last = cut.iloc[-1]
+    assert last["status"] == "pending" and last["confirmed"] == strong["confirmed"]
+    done = cut[cut["status"] == "closed"]
+    m = done.merge(full, on=["confirmed", "word"], suffixes=("", "_full"))
+    assert len(m) == len(done) and (m["net_r"] - m["net_r_full"]).abs().max() < 1e-12
