@@ -90,15 +90,20 @@ def parse_membership(path: Path) -> tuple[Stint, ...]:
 
 
 def load_universe(cfg: AppConfig) -> Universe:
+    """The swing universe (`swing.universe`)."""
     sw = cfg.settings.swing
-    name = sw.universe if sw is not None else "config"
+    return load_universe_named(cfg, sw.universe if sw is not None else "config")
+
+
+def load_universe_named(cfg: AppConfig, name: str) -> Universe:
+    """`config` (the stocks in settings.yaml) or a membership file under the config directory."""
     if name == "config":
         stocks = cfg.settings.universe.stocks
         stints = tuple(Stint(s.symbol, s.symbol, date.min, None) for s in stocks)
         return Universe(f"config-{len(stocks)}", stints)
     path = Path(cfg.config_dir) / name
     if not path.exists():
-        raise ConfigError(f"swing.universe file not found: {path}")
+        raise ConfigError(f"universe file not found: {path}")
     digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:12]
     return Universe(f"{Path(name).as_posix()}@{digest}", parse_membership(path))
 

@@ -363,10 +363,89 @@ No profit target in v1.
 ## Part E. Planned, not yet specified
 
 - **Expiry-day setups and options** (T20): needs option data, a fill model for wide spreads, and time decay. Write the design before any code.
-- **Higher-timeframe filters**: for example, take `orb_momentum` longs only when `trend_60m` is `up`. Decide from the scoreboard after enough trades are logged with those tags.
-- **Retest entries**: instead of entering on the breakout bar, wait for price to return to the broken level and hold. A common answer to traps; needs its own precise spec.
+- **Higher-timeframe filters**: for example, take `orb_momentum` longs only when `trend_60m` is `up`. Tested as a T24 feature by the T25 filter (D38), not as a separate strategy.
+- **Retest entries**: specified as event detector F.4 `retest_break` (D38).
 - **Other trap levels**: round numbers, the day's own high and low, heavy open-interest strikes.
 - **News-driven in-play flag** (phase 6).
 - **Short side for `intraday_contraction`**.
 
 New ideas go to `docs/hypotheses/` as a short spec in the same style as Part C, and enter the build only after the owner approves them.
+
+---
+
+## Part F. Event detectors (T24). v1 approved by the owner 2026-12-01 (D38).
+
+A detector is the trigger of a setup without the hand-set filters. It runs through the normal engine like a Part C strategy, but its signals are **events** for the T24 table, not a strategy to trade: no detector is ever promoted, sent to the holdout or written to the ledger. The filters that Part C strategies hard-code (in play, `or_rvol`, opening direction, VWAP side, market agreement) are logged as features instead, so T25 can find out whether they matter.
+
+Shared rules (they replace the Part C shared rules where they differ):
+
+- **Scope:** stocks only. Instances `5minute` and `15minute`.
+- **Window:** the trigger bar T has open time in `[09:30, 14:30)`, so a trade has time to work before the 15:20 square-off.
+- **Both sides.** At most one event per side per symbol per session for each instance. A long event and a short event on the same symbol in one session are both allowed; the second is journalled as `position_exists` if the first is still open (T24 design).
+- **Risk bounds:** `0.15 <= risk_pct <= 1.0` on the trigger bar's close, as in Part C. Outside the bounds, no event.
+- **Exits:** `target = close + 2 * (close - stop)` for longs (mirrored for shorts), `time_exit = None`; the 15:20 square-off is the time limit.
+- No stop buffer. Missing features make a condition false, as in Part C.
+- **Features:** the Part C base set plus each detector's extras below. T24 adds the event features (`docs/design/T24-setup-events.md` section 3) when it builds the table.
+
+Long rules are given; the short side mirrors every inequality and uses the other level.
+
+### F.1 `orb_break` v1: first close beyond the opening range
+
+`OR = view.opening_range(15)`, `or_end = 09:30`.
+
+1. T in the window; `OR` exists.
+2. `close > OR.high`, and T is the first bar today with open time `>= or_end` to close above `OR.high`. If that first bar fails condition 3, the side is used up for the session.
+3. `stop = OR.low`; risk bounds hold.
+
+Extras: `or_high`, `or_low`, `or_width_pct`, `opening_dir` (`up` if `OR.close > OR.open`, `down` if lower, else `flat`).
+
+C.1 without its conditions 4 to 7, and with triggers until 14:30 instead of 11:00.
+
+### F.2 `range_break` v1: contraction, then a close beyond it
+
+On the timeframe grid, with T at index `i`, the 12 bars `i-12 .. i-1` must all exist (the consolidation), split into blocks `b1`, `b2`, `b3` of 4 bars; `range_k = max(high) - min(low)` of block `k`.
+
+1. T in the window.
+2. `range_3 < range_2 < range_1`.
+3. `range_3 <= 0.5 * range_1`.
+4. `pivot = max(high)` of the consolidation; `close > pivot`.
+5. `stop = min(low)` of `b3`; risk bounds hold.
+
+The first bar of the session that meets all five gives the event for that side. A bar that meets 1 to 4 but not 5 doesn't use up the side.
+
+Short: `pivot = min(low)` of the consolidation, `close < pivot`, `stop = max(high)` of `b3`.
+
+Extras: `range_1`, `range_2`, `range_3`, `pivot`, `base_rvol` (mean `tod_rvol` of `b3`, missing if any is missing), `trigger_rvol` (`tod_rvol` of T), `base_above_vwap` (bar `i-1` closed above its VWAP).
+
+C.4 without in play, its conditions 4, 5 and 7, and with a short side. On `15minute` the consolidation spans three hours, so events can only appear from 12:15.
+
+### F.3 `prev_day_break` v1: first close beyond the previous session's high
+
+`level = prev_day_high` from the day context (A.4). Missing means no event.
+
+1. T in the window.
+2. `close > level`, and T is the first bar today (from 09:15) to close above `level`. A stock that opens above `level` and closes its first bar there uses up the side at 09:15, before the window: gaps through the level are not breakouts.
+3. `stop = min(low)` of the 3 bars before T on the timeframe grid that exist today; at least one must exist. Risk bounds hold.
+
+Short: `level = prev_day_low`, first close below it, `stop = max(high)` of the 3 bars before T.
+
+Extras: `level`, `level_dist_atr` (`(close - level) / atr14`, missing without `atr14`).
+
+### F.4 `retest_break` v1: the broken opening range, retested and held
+
+The H02 entry (D38) without its hand-set filters. `OR` and `or_end` as F.1; `max_retest_bars = 6`; `retest_atr = 0.25`.
+
+**Breakout**, at bar B: the first bar today with open time in `[or_end, 14:30)` to close above `OR.high`. `level = OR.high`. Nothing is emitted at B.
+
+**Retest**, at bar R. Event at R's close when all hold:
+
+1. `1 <= i(R) - i(B) <= max_retest_bars` on the timeframe grid, and R's open time is before 14:30.
+2. `low[R] <= level + retest_atr * atr14[R]` (missing `atr14` means no event).
+3. `close[R] > level`.
+4. `stop = min(low)` over bars B..R; risk bounds hold on `close[R]`.
+
+**Cancelled** for the session, with nothing emitted, when a bar after B closes below `level`, or when `max_retest_bars` bars pass, or at 14:30. A bar that meets 1 to 3 but fails the risk bounds emits nothing and doesn't cancel.
+
+Short: `level = OR.low`, breakout is the first close below it, `high[R] >= level - retest_atr * atr14[R]`, `close[R] < level`, `stop = max(high)` over B..R, cancelled by a close above `level`.
+
+Extras: `level`, `bars_to_retest`, `retest_extreme` (the stop level before any check), `or_width_pct`, `opening_dir`.
