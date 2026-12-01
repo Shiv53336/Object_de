@@ -158,6 +158,13 @@ Build `trademind record` | Order book, aggressor volume and intraday option OI h
 - **Unchanged from D40:** next-open entry, 2R target, 20 sessions, delivery costs, Nifty 100 members on the confirmation day.
 - **Forward paper:** from confirmations on 2026-12-02. `trademind patterns paper` runs each evening after the close, downloads the day's candles, lists tomorrow's entries and marks the open trades. Paper only.
 - **Judging:** after 100 closed trades (about 6-8 weeks at about 2-3 a day). Pass if the mean net R is above 0 and the day-block bootstrap lower bound is above 0 at Bonferroni k; otherwise drop it. Nothing changes in between | The past years have been looked at, so only new days can test the rule honestly. Forward paper costs nothing but time. **Ledger line 26:** a dry run of the command from 2026-11-02 (November 2026: after the holdout window, not research data) recorded a hypothesis with that start date before the command was limited to the D50 start. It stays, and makes k one larger. That dry run showed 14 closed trades, 64% won, +0.84R mean: too few to judge, and not part of the D50 count | 100 closed trades |
+| D51 | 2026-12-01 | **Owner: build the learning loop first, then test momentum.**
+- **What was built:**
+  - `docs/FINDINGS.md`, the research memory;
+  - `services/learning/diagnose.py`, which reports why any trade set won or lost: costs, traps, give-backs, target reach, stability, decay and regime;
+  - `trademind learn [--write]`, which diagnoses every saved test and proposes the next one by fixed rules.
+- **Proposals are suggestions:** each runs only after owner approval, as a new ledger hypothesis.
+- **First finding the loop produced itself:** daily long swing turns do better with the Nifty below its 200-day average (about +0.13R to +0.28R, against about 0R above). That is the opposite of D43's uptrend filter. It was seen on all research years, so it is a candidate for forward paper, not a result | The owner said the system was not learning. The lessons existed but lived only in the chat and in single decisions. Writing them down, and making every test produce a diagnosis, turns a list of failures into a record that guides the next test | The rules in `propose` change only with the owner's approval |
 
 ## Findings worth knowing
 
