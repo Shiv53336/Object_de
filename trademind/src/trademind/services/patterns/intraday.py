@@ -24,7 +24,7 @@ from trademind.services.market_data.resample import resample_bars
 from trademind.services.paper_broker.costs import compute_costs, slippage_fraction
 from trademind.services.patterns.levels import LOOKBACK, touches_at
 from trademind.services.patterns.swings import ATR_MULT, atr, find_swings
-from trademind.services.patterns.words import LENGTH, Rule, letters
+from trademind.services.patterns.words import LENGTH, Rule, excursions, letters
 from trademind.shared.clock import IST
 from trademind.shared.config import AppConfig
 from trademind.shared.enums import Segment
@@ -75,6 +75,7 @@ def simulate_day(
             raw = o[j] if first and sgn * (o[j] - target) >= 0 else target
             reason, k = "TARGET", j
             break
+    mfe, mae = excursions(h, lo, start, k, long, entry, rpu, reason, stop, target)
     exit_price = raw * (1 - sgn * slip)
     gross = sgn * (exit_price - entry) * qty
     buy, sell = (entry, exit_price) if long else (exit_price, entry)
@@ -87,6 +88,8 @@ def simulate_day(
         "exit": exit_price,
         "exit_reason": reason,
         "bars_held": k - start + 1,
+        "mfe_r": mfe,
+        "mae_r": mae,
         "gross_r": gross / risk,
         "cost_r": cost / risk,
         "net_r": (gross - cost) / risk,
