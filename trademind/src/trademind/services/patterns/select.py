@@ -83,7 +83,7 @@ class WalkForward:
     kept: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
-CONTEXTS = ("none", "level", "trend_strong")
+CONTEXTS = ("none", "level", "trend_strong", "votes")
 STRONG_TOUCHES = 2  # earlier turns at the level, so 3+ touches with this one (D43)
 
 
@@ -102,6 +102,27 @@ def rule_trend_strong(occ: pd.DataFrame) -> pd.Series:
     """D43: the Nifty 50 closed above its 200-day average on the confirmation day, and the turn is at
     a strong level (3+ touches with this one). Needs columns `market_up` and `level_touches`."""
     return occ["market_up"].astype(bool) & (occ["level_touches"] >= STRONG_TOUCHES)
+
+
+MIN_VOTES = 2  # D45: of shape, strong level, stock trend, market trend
+
+
+def votes(occ: pd.DataFrame, picks: dict[int, list[str]]) -> pd.DataFrame:
+    """D45: four yes/no signals per occurrence, each one vote. `picks` maps a test year to the words
+    step 3 picked for it from earlier years only. Needs `stock_up`, `market_up`, `level_touches`."""
+    years = pd.to_datetime(occ["confirmed"]).dt.year
+    shape = [w in picks.get(int(y), ()) for w, y in zip(occ["word"], years, strict=True)]
+    v = pd.DataFrame(
+        {
+            "shape": shape,
+            "level": occ["level_touches"] >= STRONG_TOUCHES,
+            "stock_up": occ["stock_up"].astype(bool),
+            "market_up": occ["market_up"].astype(bool),
+        },
+        index=occ.index,
+    )
+    v["votes"] = v[["shape", "level", "stock_up", "market_up"]].sum(axis=1)
+    return v
 
 
 def fixed_rule(occ: pd.DataFrame, holdout_start: date, keep: pd.Series) -> WalkForward:

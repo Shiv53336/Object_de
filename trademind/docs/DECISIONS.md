@@ -86,6 +86,18 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **All occurrences:** 570,161 occurrences, 164 stocks, 2016-2026-04. Every occurrence loses: long gross -0.093R and net -0.183R; short gross -0.006R and net -0.097R. Cost is about 0.09R a trade, the win rate 39.8%, and 60% of trades end at the 15:15 square-off.
 - **The walk-forward pick:** 4,990 trades, mean net R -0.061, lower bound -0.113 at k=15, positive in 1/7 years (only 2020, +0.002R), max drawdown 322.8R.
 - **Reading:** there is no gross edge to filter. 15-minute swing turns don't carry far enough within the day to pay intraday costs | Owner decides the next direction; backlog T27-T29 |
+| D45 | 2026-12-01 | **Confluence voting test, rules set before the run (owner: run it, after a web search on ensembling).**
+- **Unit:** every long daily swing-low turn, with the measuring trade of D40.
+- **Four signals, one vote each, chosen before any result:**
+  1. its word was picked walk-forward for that year (D41 rule, earlier years only);
+  2. a strong level (2+ earlier visible turns within 0.5 ATR);
+  3. the stock closed above its 50-session average on the confirmation day;
+  4. the Nifty 50 closed above its 200-session average.
+- **Take the trade** when 2 or more vote yes.
+- **Same as D43:** test years 2016..2026-04 and the pass checks.
+- **Ledger:** one hypothesis, `pattern_words+votes` | Research on combining signals (alpha combination, Novy-Marx 2015, meta-labeling) says combining helps only when the parts carry some edge and are weakly correlated. Ours are weak and probably correlated, so the expectation is small. It is a cheap, fixed check. **Result: FAIL.**
+- **Numbers:** 9,343 trades (65% of all long turns), win rate 43.1%, mean net R +0.003, lower bound -0.052 at k=16; positive in 4/11 years; better than all longs in 3/11; max drawdown 295.7R.
+- **Why:** the votes are not selective. The market is above its 200-day average 79% of the time and the stock above its 50-day 56%, so 2 votes come almost for free, and the result is about the same as buying every turn | Owner decides the next direction; backlog T27-T29 |
 
 ## Findings worth knowing
 
