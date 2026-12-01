@@ -54,6 +54,11 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Universe:** members only, on the confirmation day.
 - **Period:** research 2010-01-01..2026-04-30.
 - **Use:** descriptive only. Picking patterns is step 3, walk-forward | Fixing the measure before looking stops the outcome from being tuned to flatter a pattern. Daily charts first because costs are about 0.06R a trade there, against about 0.16R intraday (D33) | Step 3 finds the measure itself hides real edges (for example, a 2R target cutting long trends short): that change is a new version, and counts again |
+| D41 | 2026-12-01 | **T26 step 3, rules set before the run (owner: go ahead), and its result: FAIL.**
+- **Rules (long side only):** for each test year 2016-2026, a word is picked if, among occurrences confirmed more than 45 days before the year, it has 100+ occurrences, mean net R above 0, and is positive in 2/3 of training years with 10+ occurrences. In the test year, every occurrence of a picked word is taken.
+- **Pass, on all test years together:** 100+ trades; a day-block lower bound above 0 at Bonferroni k (ledger); positive in 2/3 of years; better than all longs in 2/3 of years.
+- **The procedure:** one ledger hypothesis, `pattern_words` v1, ledger line 12.
+- **Result:** 1,232 trades, win rate 43.2%, mean net R +0.026, lower bound -0.086 at k=12, positive in 6/11 years, better than all longs in 6/11, max drawdown 53.7R | The "buy the turn after a run of lower highs and lower lows" words were picked in most years (LH1 LL2 LH1 LL2 in all 11), so the shape is stable. But the edge seen in step 2 (about +0.1R) shrank to +0.026R on unseen years and was negative in 2016, 2018 and 2024-2026. That is the luck that step 2 warned about. No parameter was changed after the result | A new version (for example, where the pattern sits against drawn support and resistance, or the market regime) is a new hypothesis and counts again |
 
 ## Findings worth knowing
 

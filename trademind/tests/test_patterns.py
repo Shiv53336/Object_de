@@ -182,3 +182,66 @@ def test_word_summary_and_picture() -> None:
     assert s["n"].sum() == len(ev) and {"word", "side", "net_r", "positive_years"} <= set(s.columns)
     svg = word_svg("LL3 LH2 HL1 HH2", "LONG")
     assert svg.count(",") == 5 and 'class="up"' in svg
+
+
+# ---- step 3: walk-forward picking (D41) ----------------------------------------------------
+
+from trademind.services.patterns import select as sel  # noqa: E402
+
+
+def occurrences(edge: bool, years=range(2010, 2026), n=400, seed=2) -> pd.DataFrame:
+    """Long occurrences of 8 words; with `edge`, word GOOD wins +1.6R in 50% of cases (mean about
+    +0.3R) while the rest lose; without it, every word is the same coin."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    words = ["GOOD"] + [f"W{k}" for k in range(7)]
+    for y in years:
+        days = pd.bdate_range(f"{y}-01-02", f"{y}-12-28")
+        for _ in range(n):
+            w = words[rng.integers(0, len(words))]
+            p = 0.5 if (edge and w == "GOOD") else 0.36
+            r = 1.6 if rng.random() < p else -1.0
+            rows.append({"confirmed": days[rng.integers(0, len(days))].date(), "word": w, "side": "LONG",
+                         "net_r": r + rng.normal(0, 0.05)})
+    rows.append({"confirmed": date(2012, 3, 1), "word": "GOOD", "side": "SHORT", "net_r": 50.0})
+    return pd.DataFrame(rows)
+
+
+from datetime import date  # noqa: E402
+
+
+def test_walk_forward_keeps_a_real_pattern(cfg) -> None:
+    wf = sel.walk_forward(occurrences(True), cfg.settings.validation.holdout_start)
+    assert [y.year for y in wf.years] == list(range(2016, 2026))
+    assert all("GOOD" in y.picked for y in wf.years)
+    assert sum(len(y.picked) for y in wf.years) <= 13         # a noise word slips in now and then
+    g = sel.gate(wf, 20, cfg.settings.validation)
+    assert g["passed"], g["checks"]
+    assert "VERDICT: PASS" in sel.format_report(wf, g)
+
+
+def test_walk_forward_rejects_noise(cfg) -> None:
+    wf = sel.walk_forward(occurrences(False), cfg.settings.validation.holdout_start)
+    assert not sel.gate(wf, 20, cfg.settings.validation)["passed"]
+
+
+def test_picking_never_sees_the_test_year_or_the_embargo() -> None:
+    occ = occurrences(True)
+    late = (pd.to_datetime(occ["confirmed"]) >= "2019-11-17")    # inside 2019's 45-day gap, and later
+    noisy = occ.copy()
+    noisy.loc[late, "net_r"] = -5.0
+    a = sel.walk_forward(occ, date(2026, 5, 1))
+    b = sel.walk_forward(noisy, date(2026, 5, 1))
+    assert [y.picked for y in a.years if y.year <= 2020] == [y.picked for y in b.years if y.year <= 2020]
+
+
+def test_walk_forward_refuses_holdout_rows() -> None:
+    occ = occurrences(True, years=range(2020, 2027))
+    with pytest.raises(ValueError, match="holdout"):
+        sel.walk_forward(occ, date(2026, 5, 1))
+
+
+def test_pick_words_rules() -> None:
+    occ = occurrences(True)
+    assert sel.pick_words(occ[occ["side"] == "LONG"]) == ["GOOD"]
+    assert sel.pick_words(occ.iloc[:50]) == []                   # too few occurrences per word

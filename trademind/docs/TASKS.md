@@ -60,7 +60,7 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T23 | Stock sessions ending at 15:14 (closing auction) | small | done (D37: no setting change, engine test added) |
 | T24 | Setup events, features and labels (learned filter, part 1) | design first | approved (D38) and built: detectors (STRATEGIES Part F), `data download --universe`, `events build`, `events summary`; **next: the 2016-2026 download, then the build** |
 | T25 | Walk-forward filter model (learned filter, part 2) | design first | dropped (D39): no ML filter |
-| T26 | Chart reading and self-discovered patterns | small steps, owner checks each | steps 1 and 2 built: swing points (`patterns chart`), pattern words counted with a fixed trade (`patterns count`, D40); next: step 3, picking patterns walk-forward |
+| T26 | Chart reading and self-discovered patterns | small steps, owner checks each | steps 1 and 2 built: swing points (`patterns chart`), pattern words counted with a fixed trade (`patterns count`, D40); step 3 run: FAIL (D41: +0.026R on unseen years, 6/11 positive); next: owner decides what context to add |
 
 ---
 
