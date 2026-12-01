@@ -6,6 +6,7 @@ import logging
 import os
 import time
 import webbrowser
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -55,6 +56,8 @@ from trademind.services.market_data.store import CsvSource, ParquetStore
 from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
+from trademind.services.patterns.chart import chart_svg, page
+from trademind.services.patterns.swings import ATR_MULT, find_swings
 from trademind.services.strategy_engine.events import build_detectors
 from trademind.services.strategy_engine.registry import available, build_instances
 from trademind.services.strategy_engine.swing import build_swing_instances
@@ -80,6 +83,8 @@ app.add_typer(data_app, name="data")
 app.add_typer(universe_app, name="universe")
 events_app = typer.Typer(no_args_is_help=True, help="Setup events, features and labels (T24)")
 app.add_typer(events_app, name="events")
+patterns_app = typer.Typer(no_args_is_help=True, help="Chart reading: swings and discovered patterns (T26)")
+app.add_typer(patterns_app, name="patterns")
 app.add_typer(paper_app, name="paper")
 app.add_typer(db_app, name="db")
 app.add_typer(research_app, name="research")
@@ -1004,6 +1009,41 @@ def events_build(
 def events_summary() -> None:
     """Events, labelled share, win rate and mean R per detector, timeframe and year (T24 Output)."""
     typer.echo(summary(read_events(runtime_paths().data_dir / "events")))
+
+
+@patterns_app.command("chart")
+def patterns_chart(
+    symbols: Annotated[str, typer.Option(help="Comma list of symbols with stored day candles")],
+    start: Annotated[str, typer.Option(help="First date shown, YYYY-MM-DD")],
+    end: Annotated[str, typer.Option(help="Last date shown, YYYY-MM-DD")],
+    atr_mult: Annotated[float, typer.Option(help="A swing needs a reversal of this many ATRs")] = ATR_MULT,
+    out: Annotated[Path | None, typer.Option(help="HTML file to write (default data/charts/swings.html)")]
+    = None,
+) -> None:
+    """Daily candlestick charts with the swing points the harness finds, for checking by eye."""
+    store = ParquetStore(runtime_paths().bars_dir)
+    a, b = _date(start), _date(end)
+    charts = []
+    for sym in [x.strip() for x in symbols.split(",") if x.strip()]:
+        df = store.read(sym, "day", a - timedelta(days=60), b).reset_index(drop=True)
+        if df.empty:
+            typer.echo(f"{sym}: no day candles stored", err=True)
+            continue
+        h, lo, c = (df[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+        first = int((df["ts"].dt.tz_convert(IST).dt.date < a).sum())
+        piv = [replace(p, i=p.i - first, confirmed=p.confirmed - first)
+               for p in find_swings(h, lo, c, atr_mult) if p.i >= first]
+        charts.append(chart_svg(df.iloc[first:].reset_index(drop=True), piv,
+                                f"{sym}  {a}..{b}  ({len(piv)} swings, reversal >= {atr_mult:g} x ATR14)"))
+    if not charts:
+        raise typer.Exit(1)
+    path = out or runtime_paths().data_dir / "charts" / "swings.html"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    note = ("Red dots: swing highs (HH higher high, LH lower high). Green dots: swing lows (HL higher low, "
+            "LL lower low). Blue line: the zigzag through them. Each swing is confirmed only after price "
+            "has reversed by the threshold, so the harness never uses a turn before it was visible.")
+    path.write_text(page("Swing points (T26 step 1)", charts, note), encoding="utf-8")
+    typer.echo(f"wrote {path.resolve()}")
 
 
 if __name__ == "__main__":
