@@ -144,7 +144,12 @@ Build `trademind record` | Order book, aggressor volume and intraday option OI h
   - positive in 2/3 of years with 10+ trades.
 - **Also reported:** results before and after SEBI's index-derivative changes of 2024-11-20, and the worst day.
 - **Ledger:** 6 hypotheses (3 tests x 2 indices).
-- **Not tested:** stops and intraday timing. Daily data has no order of moves; T28 recordings will allow them | Expiry day is when option decay and gamma are largest, and the owner asked for an expiry-day strategy. Open-to-close and close-to-close straddles are the plainest tests the free data allows | Results recorded when run |
+- **Not tested:** stops and intraday timing. Daily data has no order of moves; T28 recordings will allow them | Expiry day is when option decay and gamma are largest, and the owner asked for an expiry-day strategy. Open-to-close and close-to-close straddles are the plainest tests the free data allows. **Results:** one of six passes (k=25, ledger lines 20-25). NIFTY BANK day candles were downloaded for the at-the-money reference.
+- **Buying loses every year:** long straddles average -15.0% (NIFTY) and -17.8% (BANKNIFTY) of the premium, with a 30-31% win rate, positive in 1 of 10-11 years.
+- **Short open-to-close, BANKNIFTY, PASS:** 465 trades, win rate 67.7%, mean +12.2% of premium (about +50 index points), lower bound +1.9%, positive in 8/10 years. It also lost in 2016, 2023 and 2026 to April (-21.6%). The worst day was -402% of premium (-886 points, 2016-09-29), and 7.5% of days lost more than the whole premium. Only 18 trades fall after 2024-11-20 (monthly expiries).
+- **Short open-to-close, NIFTY:** +8.6% of premium, lower bound -2.0%, 9/11 years: fails narrowly.
+- **Short overnight, both indices:** fail (+5.6% NIFTY, +8.9% BANKNIFTY; lower bounds below 0).
+- **Nothing was changed after the results** | Owner decides the next step for the BANKNIFTY short straddle. Every short straddle has unlimited loss on a gap day |
 
 ## Findings worth knowing
 
