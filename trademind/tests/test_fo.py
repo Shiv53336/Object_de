@@ -70,3 +70,44 @@ def test_urls_switch_format_in_july_2024() -> None:
     assert "fo04JAN2016bhav" in urls_for(date(2016, 1, 4))[0]
     assert "BhavCopy_NSE_FO_0_0_0_20240809" in urls_for(date(2024, 8, 9))[0]
     assert len(urls_for(date(2024, 5, 2))) == 2           # the other format is the fallback
+
+
+# ---- D46 signals ----------------------------------------------------------------------------
+
+import pandas as pd  # noqa: E402
+
+from trademind.services.fo.signals import long_buildup, oi_gainers, pcr_mood, per_symbol  # noqa: E402
+
+
+def fo_rows(sym, closes, ois, start="2020-01-01", is_index=False, pcr=None):
+    days = pd.bdate_range(start, periods=len(closes)).date
+    return pd.DataFrame({"date": days, "symbol": sym, "is_index": is_index, "fut_close": closes,
+                         "fut_oi": ois, "pcr_oi": pcr if pcr is not None else [1.0] * len(closes)})
+
+
+def test_long_buildup_needs_price_and_oi_up_over_three_sessions() -> None:
+    fo = pd.concat([fo_rows("A", [100, 101, 102, 103, 102], [10, 11, 12, 13, 14]),
+                    fo_rows("B", [100, 101, 102, 103, 104], [10, 9, 9, 8, 8])])
+    lb = long_buildup(per_symbol(fo)).set_index(["symbol", "date"])["buildup"]
+    assert list(lb.loc["A"]) == [False, False, False, True, True]   # day 5: 102 > 101, 14 > 11
+    assert not lb.loc["B"].any()                                    # price up, OI down: short covering
+
+
+def test_long_buildup_skips_corporate_actions() -> None:
+    fo = fo_rows("A", [200, 202, 101, 102, 103, 104], [10, 11, 22, 23, 24, 25])   # 1:1 bonus on day 3
+    lb = long_buildup(per_symbol(fo))["buildup"].tolist()
+    assert lb == [False, False, False, False, False, True]             # windows with the jump are out
+
+
+def test_pcr_mood_against_own_median() -> None:
+    pcr = [1.0] * 130 + [1.5, 0.5]
+    fo = fo_rows("NIFTY", [1.0] * 132, [1] * 132, is_index=True, pcr=pcr)
+    m = pcr_mood(fo)
+    assert not m.iloc[:119].any()                                       # under 120 sessions: no median
+    assert m.iloc[-2] and not m.iloc[-1]
+
+
+def test_oi_gainers_thresholds() -> None:
+    fo = fo_rows("A", [100, 102.5, 103, 160], [100, 115, 116, 300])
+    g = oi_gainers(per_symbol(fo))
+    assert list(g["date"]) == [sorted(set(fo["date"]))[1]]             # +2.5% and +15%; day 4 is a jump

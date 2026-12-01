@@ -98,6 +98,19 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Ledger:** one hypothesis, `pattern_words+votes` | Research on combining signals (alpha combination, Novy-Marx 2015, meta-labeling) says combining helps only when the parts carry some edge and are weakly correlated. Ours are weak and probably correlated, so the expectation is small. It is a cheap, fixed check. **Result: FAIL.**
 - **Numbers:** 9,343 trades (65% of all long turns), win rate 43.1%, mean net R +0.003, lower bound -0.052 at k=16; positive in 4/11 years; better than all longs in 3/11; max drawdown 295.7R.
 - **Why:** the votes are not selective. The market is above its 200-day average 79% of the time and the stock above its 50-day 56%, so 2 votes come almost for free, and the result is about the same as buying every turn | Owner decides the next direction; backlog T27-T29 |
+| D46 | 2026-12-01 | **T29: three open-interest tests, rules set before the run (owner: run all three).**
+- **Data:** NSE F&O bhavcopy, condensed per underlying per day (`data/fo/daily.parquet`). Symbols are matched as NSE printed them, so a stock renamed later has OI only under its new name.
+- **Corporate actions:** a futures close more than 25% from the day before marks a corporate action, and any window containing one is skipped.
+- **A. Long build-up behind the turn** (`pattern_words+oi_buildup`): a daily long swing turn (D40) is taken only if, from 3 sessions before the confirmation day to that day, the stock's near-month futures close rose and its total futures OI rose.
+- **B. Nifty PCR mood** (`pattern_words+pcr_mood`): a daily long swing turn is taken only if the Nifty's PCR (OI, all expiries) on the confirmation day is above its median over the last 250 sessions (at least 120).
+- **C. OI gainer day** (`oi_gainers`):
+  - **Signal:** on a day when an index member's near-month futures close rose 2% or more and its total futures OI rose 10% or more from the day before.
+  - **Trade:** buy at the next open; stop at that day's low from the split-adjusted day candles; 2R target, 20 days, delivery costs (the D40 trade).
+- **Judging, all three:** test years 2016..2026-04 and the D41 pass checks. The baseline for "better than" is every long swing turn | Open interest is the first information tested beyond price and volume. **Results: all three FAIL.** 85% of the long turns in the test years have futures data.
+- **A, long build-up:** 4,670 trades, +0.047R, lower bound -0.017 at k=17, positive in 7/11 years, **better than every long turn in 9/11 years**, max drawdown 82.2R. The closest of any test so far, and the most consistent improvement over the baseline, but it fails two checks.
+- **B, PCR mood:** 7,811 trades, +0.029R, lower bound -0.040 at k=18, 5/11 positive, better in 7/11.
+- **C, OI gainer days:** 1,196 trades, -0.086R, win rate 38.4%, lower bound -0.188 at k=19, 4/11 positive, better in 4/11. In C the baseline row also contains the C trades, about 7% of it.
+- **Nothing was changed after the results.** Ledger lines 17-19 | Owner decides: test A's filter is the only result consistently better than its baseline. Any variant of it is a new hypothesis |
 
 ## Findings worth knowing
 

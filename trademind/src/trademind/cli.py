@@ -41,6 +41,18 @@ from trademind.services.execution.paper_check import (
     replay_day,
 )
 from trademind.services.fo.bhavcopy import fetch_day
+from trademind.services.fo.signals import (
+    BUILDUP_DAYS,
+    GAIN_OI,
+    GAIN_RET,
+    JUMP,
+    PCR_MIN,
+    PCR_WINDOW,
+    long_buildup,
+    oi_gainers,
+    pcr_mood,
+    per_symbol,
+)
 from trademind.services.instrument_registry.registry import build_instruments
 from trademind.services.learning.ledger import (
     REAL_SOURCES,
@@ -58,6 +70,7 @@ from trademind.services.market_data.store import CsvSource, ParquetStore
 from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
+from trademind.services.paper_broker.costs import slippage_fraction
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.intraday import bars_15, symbol_events_15
 from trademind.services.patterns.levels import levels_at
@@ -69,7 +82,7 @@ from trademind.services.patterns.select import settings_hash as select_settings_
 from trademind.services.patterns.select import walk_forward as walk_forward_words
 from trademind.services.patterns.swings import ATR_MULT, atr, find_swings
 from trademind.services.patterns.words import LENGTH as WORD_LENGTH
-from trademind.services.patterns.words import SIZE_CUTS, symbol_events, word_summary, word_svg
+from trademind.services.patterns.words import SIZE_CUTS, simulate, symbol_events, word_summary, word_svg
 from trademind.services.patterns.words import Rule as WordRule
 from trademind.services.strategy_engine.events import build_detectors
 from trademind.services.strategy_engine.registry import available, build_instances
@@ -81,6 +94,7 @@ from trademind.services.swing.universe import load_universe, load_universe_named
 from trademind.shared.clock import IST, at
 from trademind.shared.config import AppConfig, config_hash, load_config, runtime_paths
 from trademind.shared.dotenv import load_env_file
+from trademind.shared.enums import Segment
 from trademind.shared.exceptions import TrademindError
 from trademind.shared.logging import setup_logging
 from trademind.shared.power import keep_awake, on_battery
@@ -1223,6 +1237,96 @@ def _stocks_above_sma(occ: pd.DataFrame, n: int) -> np.ndarray:
     return up
 
 
+def _fo_table() -> pd.DataFrame:
+    path = runtime_paths().data_dir / "fo" / "daily.parquet"
+    if not path.exists():
+        typer.echo("error: run `trademind data fo-download` first", err=True)
+        raise typer.Exit(2)
+    return pd.read_parquet(path)
+
+
+def _oi_keep(occ: pd.DataFrame, context: str) -> pd.Series:
+    """D46 tests A and B: which occurrences the open-interest rule keeps (missing data: not kept)."""
+    fo = _fo_table()
+    conf = pd.to_datetime(occ["confirmed"]).dt.date
+    if context == "oi_buildup":
+        lb = long_buildup(per_symbol(fo))
+        key = pd.MultiIndex.from_arrays([lb["symbol"], lb["date"]])
+        found = pd.Series(lb["buildup"].to_numpy(), index=key)
+        idx = pd.MultiIndex.from_arrays([occ["symbol"], conf])
+        keep = found.reindex(idx)
+        longs = (occ["side"] == "LONG").to_numpy()
+        test = (pd.to_datetime(occ["confirmed"]).dt.year >= 2016).to_numpy()
+        have = keep.notna().to_numpy()
+        typer.echo(f"long turns (test years) with futures data: {have[longs & test].mean():.0%}")
+        return pd.Series(keep.fillna(False).astype(bool).to_numpy(), index=occ.index)
+    mood = pcr_mood(fo)
+    return pd.Series(conf.map(mood).fillna(False).astype(bool).to_numpy(), index=occ.index)
+
+
+@patterns_app.command("oi-gainers")
+def patterns_oi_gainers(
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    start: Annotated[str, typer.Option(help="First signal date")] = "2016-01-01",
+    end: Annotated[str, typer.Option(help="Last date (before the holdout)")] = "2026-04-30",
+    config_dir: ConfigDir = None,
+) -> None:
+    """D46 test C: futures up 2%+ with futures OI up 10%+ in a day; buy the next open, stop at that
+    day's low, the D40 trade. Judged like D41 against every long swing turn."""
+    cfg = load_config(config_dir)
+    try:
+        check_split(cfg, _date(start), _date(end), "research")
+        u = load_universe_named(cfg, universe)
+    except (TrademindError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    a, b = _date(start), _date(end)
+    gainers = oi_gainers(per_symbol(_fo_table()))
+    gainers = gainers[(gainers["date"] >= a) & (gainers["date"] <= b)]
+    members = {sym: [st for st in u.stints if st.kite_symbol == sym] for sym in set(gainers["symbol"])}
+    store = ParquetStore(runtime_paths().bars_dir)
+    slip = slippage_fraction(Segment.EQ_DELIVERY, cfg.costs)
+    rows = []
+    for sym, g in gainers.groupby("symbol"):
+        ss = members.get(sym) or []
+        days_in = [dd for dd in g["date"] if any(st.covers(dd) for st in ss)]
+        if not days_in:
+            continue
+        d = store.read(sym, "day", date(2015, 12, 1), b).reset_index(drop=True)
+        if d.empty:
+            continue
+        o, h, lo, c = (d[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
+        dd_ = d["ts"].dt.tz_convert(IST).dt.date.to_numpy()
+        pos = {x: i for i, x in enumerate(dd_)}
+        for day in days_in:
+            i = pos.get(day)
+            if i is None:
+                continue
+            t = simulate(o, h, lo, c, i + 1, True, float(lo[i]), WordRule(), slip, cfg)
+            if t is not None:
+                rows.append({"symbol": sym, "confirmed": day, "word": "oi_gainer", "side": "LONG", **t})
+    ev = pd.DataFrame(rows)
+    base_path = runtime_paths().data_dir / "patterns" / f"words_{WORD_LENGTH}.parquet"
+    if ev.empty or not base_path.exists():
+        typer.echo("error: no events, or run `trademind patterns count` first for the baseline", err=True)
+        raise typer.Exit(2)
+    base = pd.read_parquet(base_path)
+    base = base[base["side"] == "LONG"][["symbol", "confirmed", "word", "side", "net_r"]]
+    both = pd.concat([ev.assign(is_event=True), base.assign(is_event=False)], ignore_index=True)
+    wf = fixed_rule(both, cfg.settings.validation.holdout_start, both["is_event"])
+    settings = {"test": "oi_gainers", "gain_ret": GAIN_RET, "gain_oi": GAIN_OI, "rule": asdict(WordRule())}
+    sh = select_settings_hash(settings)
+    ledger = ResearchLedger(ledger_dir(cfg))
+    ledger.record_hypothesis(Hypothesis("oi_gainers", SELECT_VERSION, "day", sh, u.id),
+                             run_id=f"t29-{sh}", period_start=a, period_end=b, source="parquet")
+    k = ledger.distinct_hypotheses()
+    g = select_gate(wf, k, cfg.settings.validation)
+    typer.echo(f"OI gainer days (test C): {len(ev)} trades on {ev['symbol'].nunique()} stocks, {a}..{b}, "
+               f"Bonferroni k={k}. 'all longs' columns are every long swing turn (the baseline).\n")
+    typer.echo(select_report(wf, g))
+
+
 @patterns_app.command("walkforward")
 def patterns_walkforward(
     universe: Annotated[str, typer.Option(help="Membership file the occurrences were counted on")]
@@ -1232,7 +1336,8 @@ def patterns_walkforward(
                                          "was at a support or resistance level (step 5, D42) | "
                                          "trend_strong: every long turn with the Nifty above its 200-day "
                                          "average, at a level with 3+ touches (step 6, D43) | votes: "
-                                         "2+ of shape, strong level, stock and market trend (D45)")] = "none",
+                                         "2+ of shape, strong level, stock and market trend (D45) | "
+                                         "oi_buildup | pcr_mood (D46)")] = "none",
     timeframe: Annotated[str, typer.Option(help="day | 15minute (both sides, test years from 2019, D44)")]
     = "day",
     config_dir: ConfigDir = None,
@@ -1251,6 +1356,8 @@ def patterns_walkforward(
         if context == "trend_strong":
             occ = occ.assign(market_up=_market_above_sma(cfg, occ["confirmed"], 200))
             wf = fixed_rule(occ, cfg.settings.validation.holdout_start, rule_trend_strong(occ))
+        elif context in ("oi_buildup", "pcr_mood"):
+            wf = fixed_rule(occ, cfg.settings.validation.holdout_start, _oi_keep(occ, context))
         elif context == "votes":
             shapes = walk_forward_words(occ, cfg.settings.validation.holdout_start)
             picks = {y.year: y.picked for y in shapes.years}
@@ -1279,6 +1386,10 @@ def patterns_walkforward(
         word_settings |= {"timeframe": timeframe, "sides": ["LONG", "SHORT"], "first_test_year": 2019}
     if context == "trend_strong":
         word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200}
+    if context == "oi_buildup":
+        word_settings |= {"buildup_days": BUILDUP_DAYS, "jump": JUMP}
+    if context == "pcr_mood":
+        word_settings |= {"pcr_window": PCR_WINDOW, "pcr_min": PCR_MIN}
     if context == "votes":
         word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200, "stock_sma": 50,
                           "min_votes": MIN_VOTES}
