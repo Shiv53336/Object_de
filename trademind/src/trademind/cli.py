@@ -40,6 +40,7 @@ from trademind.services.execution.paper_check import (
     render,
     replay_day,
 )
+from trademind.services.fo.bhavcopy import fetch_day
 from trademind.services.instrument_registry.registry import build_instruments
 from trademind.services.learning.ledger import (
     REAL_SOURCES,
@@ -892,6 +893,55 @@ def _validate_day(cfg: AppConfig, symbol: str, start: date, end: date, source: s
                    + (f"; check: {', '.join(failed)}" if failed else ""))
     if failed:
         raise typer.Exit(1)
+
+
+@data_app.command("fo-download")
+def data_fo_download(
+    start: Annotated[str, typer.Option(help="First date, YYYY-MM-DD")] = "2016-01-01",
+    end: Annotated[str, typer.Option(help="Last date, YYYY-MM-DD")] = "2026-11-30",
+    workers: Annotated[int, typer.Option(help="Files fetched at a time (be polite to NSE: 1-3)")] = 2,
+) -> None:
+    """T29: NSE F&O bhavcopy for every session (from the stored NIFTY 50 day candles), condensed to
+    one row per underlying per day in data/fo/daily.parquet. Resumes; the raw files are not kept."""
+    import httpx
+
+    root = runtime_paths().data_dir / "fo"
+    root.mkdir(parents=True, exist_ok=True)
+    out = root / "daily.parquet"
+    have = pd.read_parquet(out) if out.exists() else pd.DataFrame()
+    done = set(pd.to_datetime(have["date"]).dt.date) if len(have) else set()
+    missing_file = root / "missing.txt"
+    missing = set(missing_file.read_text(encoding="utf-8").split()) if missing_file.exists() else set()
+    store = ParquetStore(runtime_paths().bars_dir)
+    days = [d for d in store.sessions("NIFTY 50", "day") if _date(start) <= d <= _date(end)
+            and d not in done and d.isoformat() not in missing]
+    typer.echo(f"{len(done)} days stored, {len(days)} to fetch")
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept": "*/*"}
+    parts = [have] if len(have) else []
+    from concurrent.futures import ThreadPoolExecutor
+
+    def save() -> None:
+        df = pd.concat(parts, ignore_index=True).sort_values(["date", "symbol"]).reset_index(drop=True)
+        tmp = out.with_name(out.name + ".tmp")
+        df.to_parquet(tmp, index=False)
+        os.replace(tmp, out)
+        missing_file.write_text("\n".join(sorted(missing)), encoding="utf-8", newline="\n")
+
+    pool_size = max(1, min(workers, 3))
+    with httpx.Client(headers=headers, timeout=60, follow_redirects=True) as client, \
+            ThreadPoolExecutor(max_workers=pool_size) as pool:
+        for k in range(0, len(days), 50):
+            batch = days[k:k + 50]
+            for d, res in zip(batch, pool.map(lambda d: fetch_day(client, d), batch), strict=True):
+                if res is None:
+                    missing.add(d.isoformat())
+                else:
+                    parts.append(res)
+            save()
+            typer.echo(f"{batch[-1]}: {min(k + 50, len(days))}/{len(days)} fetched, "
+                       f"{len(missing)} without a file")
+    typer.echo(f"wrote {out.resolve()}")
 
 
 @data_app.command("crosscheck")
