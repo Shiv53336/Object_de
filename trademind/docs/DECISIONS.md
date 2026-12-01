@@ -82,7 +82,10 @@ The owner asked for the build to be completed end to end, with design decisions 
   - otherwise out at the open of the 15:15 bar, or the session's last close;
   - intraday costs and slippage.
 - **Walk-forward:** step 3's rules, each word judged per side, test years from 2019 (3 years to learn first).
-- **Ledger:** one hypothesis, `pattern_words` at `15minute` | Intraday shorts are possible, so both sides count. The data is already downloaded and the code is the same, so this costs one test, not a new build | Result recorded when run |
+- **Ledger:** one hypothesis, `pattern_words` at `15minute` | Intraday shorts are possible, so both sides count. The data is already downloaded and the code is the same, so this costs one test, not a new build. **Result: FAIL.**
+- **All occurrences:** 570,161 occurrences, 164 stocks, 2016-2026-04. Every occurrence loses: long gross -0.093R and net -0.183R; short gross -0.006R and net -0.097R. Cost is about 0.09R a trade, the win rate 39.8%, and 60% of trades end at the 15:15 square-off.
+- **The walk-forward pick:** 4,990 trades, mean net R -0.061, lower bound -0.113 at k=15, positive in 1/7 years (only 2020, +0.002R), max drawdown 322.8R.
+- **Reading:** there is no gross edge to filter. 15-minute swing turns don't carry far enough within the day to pay intraday costs | Owner decides the next direction; backlog T27-T29 |
 
 ## Findings worth knowing
 
