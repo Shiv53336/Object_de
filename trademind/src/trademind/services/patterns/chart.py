@@ -9,6 +9,7 @@ import html
 
 import pandas as pd
 
+from trademind.services.patterns.levels import Level
 from trademind.services.patterns.swings import Pivot
 
 W, H, PAD_L, PAD_R, PAD_T, PAD_B = 1100, 420, 60, 20, 20, 30
@@ -25,11 +26,14 @@ body { background:var(--bg); color:var(--fg); font:14px system-ui, sans-serif; m
 .lab { fill:var(--fg); font-size:11px; font-weight:600; } section { margin-bottom:28px; }
 table { border-collapse:collapse; }
 td, th { padding:4px 10px; border-bottom:1px solid var(--grid); text-align:left; }
+.lv2 { stroke:var(--muted); stroke-dasharray:4 4; stroke-width:1; }
+.lv3 { stroke:#bf8700; stroke-dasharray:6 3; stroke-width:1.8; } .lvl { fill:#bf8700; font-size:11px; }
 """
 
 
-def chart_svg(daily: pd.DataFrame, pivots: list[Pivot], title: str) -> str:
-    """One chart: candles, the zigzag through the pivots, pivot markers with HH/HL/LH/LL labels."""
+def chart_svg(daily: pd.DataFrame, pivots: list[Pivot], title: str, levels: list[Level] | None = None) -> str:
+    """One chart: candles, the zigzag through the pivots, pivot markers with HH/HL/LH/LL labels, and
+    support and resistance levels (dashed, from their first touch to the right edge, with touches)."""
     n = len(daily)
     o, h, lo, c = (daily[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
     top, bot = float(h.max()), float(lo.min())
@@ -66,6 +70,14 @@ def chart_svg(daily: pd.DataFrame, pivots: list[Pivot], title: str) -> str:
             f'<line x1="{x(i):.1f}" x2="{x(i):.1f}" y1="{y(h[i]):.1f}" y2="{y(lo[i]):.1f}" class="{cls}"/>'
             f'<rect x="{x(i) - bw / 2:.1f}" y="{yb:.1f}" width="{bw:.1f}" height="{max(yt - yb, 0.8):.1f}" '
             f'class="{cls}"/>'
+        )
+    for lv in levels or []:
+        x0, yl = x(max(lv.first, 0)), y(lv.price)
+        cls = "lv3" if lv.strength >= 3 else "lv2"
+        out.append(
+            f'<line x1="{x0:.1f}" x2="{W - PAD_R:.1f}" y1="{yl:.1f}" y2="{yl:.1f}" class="{cls}"/>'
+            f'<text x="{W - PAD_R - 2:.1f}" y="{yl - 3:.1f}" class="lvl" text-anchor="end">'
+            f"{lv.strength}x {lv.price:,.0f}</text>"
         )
     if pivots:
         pts = " ".join(f"{x(p.i):.1f},{y(p.price):.1f}" for p in pivots)
