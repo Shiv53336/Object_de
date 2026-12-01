@@ -57,6 +57,7 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T20 | Options and expiry | design first | deferred (CHARTER) |
 | T21 | Longer history, point-in-time universe, rolling periods | design first | code built (universe file support, `universe check`, `--by year`, gate condition 6, universe in the ledger); **next: the Nifty 100 membership file**, for owner review |
 | T22 | Strategy tests: one condition per negative test | small | todo |
+| T23 | Stock sessions ending at 15:14 (closing auction) | small | done (D37: no setting change, engine test added) |
 
 ---
 
@@ -171,3 +172,7 @@ The 2026-11-23 review found negative tests that break two conditions at once, an
 - A state-reset test.
 
 Do not change strategy code or parameters; if a test exposes a mismatch with the spec, stop and report it.
+
+## T23 Stock sessions ending at 15:14 (closing auction) [small]
+
+Stock minute candles end at 15:14 from 2026-08-03 (DECISIONS findings). Find the cause, decide how the engine treats those sessions, and prove it with a test. No change to the core unless the owner agrees.
