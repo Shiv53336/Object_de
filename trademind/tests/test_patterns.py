@@ -296,3 +296,22 @@ def test_levels_ignore_later_bars() -> None:
         cut = find_swings(h[: i + 1], lo[: i + 1], c[: i + 1])
         a_cut = atr(h[: i + 1], lo[: i + 1], c[: i + 1])
         assert levels_at(full, atr(h, lo, c), i) == levels_at(cut, a_cut, i)
+
+
+# ---- step 5: words split by levels (D42) ---------------------------------------------------
+
+def test_occurrences_record_level_touches_causally() -> None:
+    d = _random_daily()
+    full = pd.DataFrame(symbol_events(d, "X", _cfg()))
+    assert "level_touches" in full and full["level_touches"].max() >= 1
+    cut = pd.DataFrame(symbol_events(d.iloc[: len(d) - 200], "X", _cfg()))
+    m = cut.merge(full, on=["confirmed", "word", "side"], suffixes=("", "_full"))
+    assert len(m) == len(cut) and (m["level_touches"] == m["level_touches_full"]).all()
+
+
+def test_level_context_splits_words() -> None:
+    occ = pd.DataFrame({"word": ["A", "A"], "level_touches": [0, 2], "side": "LONG"})
+    assert list(sel.with_context(occ, "level")["word"]) == ["A @-", "A @L"]
+    assert list(sel.with_context(occ, "none")["word"]) == ["A", "A"]
+    with pytest.raises(ValueError):
+        sel.with_context(occ, "moon")
