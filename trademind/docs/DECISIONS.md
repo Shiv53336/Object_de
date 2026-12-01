@@ -128,6 +128,23 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Scope:** record only, with no paper strategy alongside.
 
 Build `trademind record` | Order book, aggressor volume and intraday option OI have no history to buy or download, so they must be recorded from now on. Every market day not recorded is lost | After about 40 recorded days, the first test is specified with fixed rules, like every other |
+| D49 | 2026-12-01 | **Expiry-day straddle tests, rules set before the run (owner: go ahead with expiry-day tests).**
+- **Data:** NSE F&O bhavcopy daily option open, high, low and close, for NIFTY and BANKNIFTY on their own expiry days, 2016-01-01..2026-04-30 (`data fo-options`).
+- **At-the-money strike:** the listed strike of that expiry nearest the index's open (A, B) or previous close (C), from Kite day candles of NIFTY 50 and NIFTY BANK.
+- **The three tests:**
+  - **A, long straddle:** buy the ATM call and put at the expiry day's open, sell both at its close.
+  - **B, short straddle:** sell both at the open, buy both back at the close.
+  - **C, overnight short straddle:** sell both at the previous session's close, buy back at the expiry close.
+- **A day is skipped** if either leg has no trade (open or close 0).
+- **Costs:** the configured OPT costs, with slippage of 0.5% of the premium on every fill. Brokerage of Rs 20 an order is spread over a fixed reference lot of 50 (NIFTY) or 25 (BANKNIFTY) units, because lot sizes changed over the years.
+- **The unit:** net result as a share of the straddle premium at entry.
+- **Pass, for each test and index:**
+  - 100+ trades;
+  - a bootstrap lower bound of the mean above 0, with Bonferroni over every ledger hypothesis;
+  - positive in 2/3 of years with 10+ trades.
+- **Also reported:** results before and after SEBI's index-derivative changes of 2024-11-20, and the worst day.
+- **Ledger:** 6 hypotheses (3 tests x 2 indices).
+- **Not tested:** stops and intraday timing. Daily data has no order of moves; T28 recordings will allow them | Expiry day is when option decay and gamma are largest, and the owner asked for an expiry-day strategy. Open-to-close and close-to-close straddles are the plainest tests the free data allows | Results recorded when run |
 
 ## Findings worth knowing
 

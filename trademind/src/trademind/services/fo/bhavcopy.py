@@ -57,6 +57,9 @@ def read_zip(content: bytes) -> pd.DataFrame:
                 "expiry": pd.to_datetime(raw["EXPIRY_DT"].str.strip(), format="%d-%b-%Y"),
                 "strike": raw["STRIKE_PR"],
                 "opt": raw["OPTION_TYP"].str.strip(),
+                "open": raw["OPEN"],
+                "high": raw["HIGH"],
+                "low": raw["LOW"],
                 "close": raw["CLOSE"],
                 "oi": raw["OPEN_INT"],
                 "chg_oi": raw["CHG_IN_OI"],
@@ -72,6 +75,9 @@ def read_zip(content: bytes) -> pd.DataFrame:
                 "expiry": pd.to_datetime(raw["XpryDt"].str.strip(), format="%Y-%m-%d"),
                 "strike": raw["StrkPric"],
                 "opt": raw["OptnTp"].fillna("").str.strip(),
+                "open": raw["OpnPric"],
+                "high": raw["HghPric"],
+                "low": raw["LwPric"],
                 "close": raw["ClsPric"],
                 "oi": raw["OpnIntrst"],
                 "chg_oi": raw["ChngInOpnIntrst"],
@@ -83,7 +89,7 @@ def read_zip(content: bytes) -> pd.DataFrame:
     df = df[df["type"].isin(KIND)].copy()
     df["kind"] = df["type"].map(KIND)
     df["index"] = df["type"].isin(INDEX_TYPES)
-    for c in ("strike", "close", "oi", "chg_oi", "volume"):
+    for c in ("strike", "open", "high", "low", "close", "oi", "chg_oi", "volume"):
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
     df.loc[df["kind"] == "FUT", "opt"] = ""
     return df.drop(columns=["type"]).reset_index(drop=True)
@@ -148,10 +154,55 @@ def condense(df: pd.DataFrame, day: date) -> pd.DataFrame:
     return out[cols]
 
 
-def fetch_day(client, day: date) -> pd.DataFrame | None:  # type: ignore[no-untyped-def]
-    """The condensed day, or None when NSE has no file for it (both formats tried)."""
+def fetch_raw(client, day: date) -> pd.DataFrame | None:  # type: ignore[no-untyped-def]
+    """Every contract of the day (read_zip shape), or None when NSE has no file (both formats tried)."""
     for url in urls_for(day):
         r = client.get(url)
         if r.status_code == 200 and r.content[:2] == b"PK":
-            return condense(read_zip(r.content), day)
+            return read_zip(r.content)
     return None
+
+
+def fetch_day(client, day: date) -> pd.DataFrame | None:  # type: ignore[no-untyped-def]
+    """The condensed day, or None when NSE has no file for it."""
+    raw = fetch_raw(client, day)
+    return None if raw is None else condense(raw, day)
+
+
+INDEX_OPTIONS = ("NIFTY", "BANKNIFTY")
+NEAR_PCT = 0.10  # keep strikes within 10% of the nearest future's close
+
+
+def index_options(df: pd.DataFrame, day: date, symbols: tuple[str, ...] = INDEX_OPTIONS) -> pd.DataFrame:
+    """Index options of the two nearest expiries with strikes near the money: date, symbol, expiry,
+    strike, opt, open, high, low, close, volume, oi, and the nearest future's close (`fut_close`)."""
+    out = []
+    for sym in symbols:
+        g = df[(df["symbol"] == sym) & df["index"]]
+        fut = g[g["kind"] == "FUT"].sort_values("expiry")
+        opt = g[g["kind"] == "OPT"]
+        if fut.empty or opt.empty:
+            continue
+        ref = float(fut["close"].iloc[0])
+        exps = sorted(opt["expiry"].unique())[:2]
+        near = opt[opt["expiry"].isin(exps) & ((opt["strike"] - ref).abs() <= NEAR_PCT * ref)]
+        out.append(near.assign(date=day, fut_close=ref))
+    if not out:
+        return pd.DataFrame()
+    r = pd.concat(out, ignore_index=True)
+    r["expiry"] = r["expiry"].dt.date
+    cols = [
+        "date",
+        "symbol",
+        "expiry",
+        "strike",
+        "opt",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "oi",
+        "fut_close",
+    ]
+    return r[cols].reset_index(drop=True)

@@ -10,6 +10,7 @@ import webbrowser
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
+from fractions import Fraction
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -42,7 +43,9 @@ from trademind.services.execution.paper_check import (
     render,
     replay_day,
 )
-from trademind.services.fo.bhavcopy import fetch_day
+from trademind.services.fo.bhavcopy import fetch_day, fetch_raw, index_options
+from trademind.services.fo.expiry import REF_LOT, SEBI_CHANGE, expiry_trades
+from trademind.services.fo.expiry import TESTS as EXPIRY_TESTS
 from trademind.services.fo.signals import (
     BUILDUP_DAYS,
     GAIN_OI,
@@ -65,7 +68,12 @@ from trademind.services.learning.ledger import (
     ledger_dir,
 )
 from trademind.services.learning.metrics import max_drawdown, scoreboard, to_markdown
-from trademind.services.learning.validation import format_report, promotion_report, session_coverage
+from trademind.services.learning.validation import (
+    bootstrap_lower_bound,
+    format_report,
+    promotion_report,
+    session_coverage,
+)
 from trademind.services.market_data.adjust import AdjustedSource, overnight_jumps
 from trademind.services.market_data.source import DataSource, validate_bars
 from trademind.services.market_data.store import CsvSource, ParquetStore
@@ -969,6 +977,59 @@ def data_fo_download(
     typer.echo(f"wrote {out.resolve()}")
 
 
+@data_app.command("fo-options")
+def data_fo_options(
+    start: Annotated[str, typer.Option(help="First date, YYYY-MM-DD")] = "2016-01-01",
+    end: Annotated[str, typer.Option(help="Last date, YYYY-MM-DD")] = "2026-11-30",
+    workers: Annotated[int, typer.Option(help="Files fetched at a time (be polite to NSE: 1-3)")] = 2,
+) -> None:
+    """Expiry-day tests (D49): NIFTY and BANKNIFTY options of the two nearest expiries within 10% of
+    the future, with daily open, high, low and close, into data/fo/index_options.parquet. Resumes."""
+    import httpx
+
+    root = runtime_paths().data_dir / "fo"
+    root.mkdir(parents=True, exist_ok=True)
+    out = root / "index_options.parquet"
+    have = pd.read_parquet(out) if out.exists() else pd.DataFrame()
+    done = set(pd.to_datetime(have["date"]).dt.date) if len(have) else set()
+    missing_file = root / "missing_options.txt"
+    missing = set(missing_file.read_text(encoding="utf-8").split()) if missing_file.exists() else set()
+    store = ParquetStore(runtime_paths().bars_dir)
+    days = [d for d in store.sessions("NIFTY 50", "day") if _date(start) <= d <= _date(end)
+            and d not in done and d.isoformat() not in missing]
+    typer.echo(f"{len(done)} days stored, {len(days)} to fetch")
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/120.0 Safari/537.36", "Accept": "*/*"}
+    parts = [have] if len(have) else []
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(client, d: date) -> pd.DataFrame | None:  # type: ignore[no-untyped-def]
+        raw = fetch_raw(client, d)
+        return None if raw is None else index_options(raw, d)
+
+    def save() -> None:
+        df = pd.concat(parts, ignore_index=True).sort_values(["date", "symbol", "expiry", "strike", "opt"])
+        tmp = out.with_name(out.name + ".tmp")
+        df.reset_index(drop=True).to_parquet(tmp, index=False)
+        os.replace(tmp, out)
+        missing_file.write_text("\n".join(sorted(missing)), encoding="utf-8", newline="\n")
+
+    pool_size = max(1, min(workers, 3))
+    with httpx.Client(headers=headers, timeout=60, follow_redirects=True) as client, \
+            ThreadPoolExecutor(max_workers=pool_size) as pool:
+        for k in range(0, len(days), 50):
+            batch = days[k:k + 50]
+            for d, res in zip(batch, pool.map(lambda d: one(client, d), batch), strict=True):
+                if res is None:
+                    missing.add(d.isoformat())
+                elif len(res):
+                    parts.append(res)
+            save()
+            typer.echo(f"{batch[-1]}: {min(k + 50, len(days))}/{len(days)} fetched, "
+                       f"{len(missing)} without a file")
+    typer.echo(f"wrote {out.resolve()}")
+
+
 @data_app.command("crosscheck")
 def data_crosscheck(
     start: Annotated[str, typer.Option()],
@@ -1571,6 +1632,76 @@ def record(
         rec.finish(_now())
     typer.echo(f"done: {rec.meta['ticks']} ticks, {len(rec.meta['stalls'])} stalls; "
                f"files in {out_dir.resolve()}")
+
+
+options_app = typer.Typer(no_args_is_help=True, help="Index option tests on daily option prices (D49)")
+app.add_typer(options_app, name="options")
+
+
+@options_app.command("expiry")
+def options_expiry(
+    end: Annotated[str, typer.Option(help="Last date (before the holdout)")] = "2026-04-30",
+    config_dir: ConfigDir = None,
+) -> None:
+    """D49: expiry-day straddles on NIFTY and BANKNIFTY, open-to-close long and short, and
+    previous-close-to-close short; each test and index one ledger hypothesis."""
+    cfg = load_config(config_dir)
+    v = cfg.settings.validation
+    last = _date(end)
+    check_split(cfg, date(2016, 1, 1), last, "research")
+    path = runtime_paths().data_dir / "fo" / "index_options.parquet"
+    if not path.exists():
+        typer.echo("error: run `trademind data fo-options` first", err=True)
+        raise typer.Exit(2)
+    opts = pd.read_parquet(path)
+    opts = opts[pd.to_datetime(opts["date"]).dt.date <= last]
+    store = ParquetStore(runtime_paths().bars_dir)
+    ledger = ResearchLedger(ledger_dir(cfg))
+    slip_bps = cfg.costs.slippage_bps[Segment.OPT]
+    settings = {"tests": list(EXPIRY_TESTS), "ref_lot": REF_LOT, "slip_bps": slip_bps}
+    sh = select_settings_hash(settings)
+    hyps = [(t, s) for t in EXPIRY_TESTS for s in REF_LOT]
+    for t, s in hyps:
+        ledger.record_hypothesis(Hypothesis(f"expiry_{t}", "1", s, sh, "index"), run_id=f"d49-{sh}",
+                                 period_start=date(2016, 1, 1), period_end=last, source="parquet")
+    k = ledger.distinct_hypotheses()
+    confidence = 1 - 0.05 / k
+    out = []
+    typer.echo(f"Expiry-day straddles (D49), 2016..{last}, Bonferroni k={k}; net as % of premium\n")
+    typer.echo("| index | test | trades | win rate | mean net % | median % | worst day % | lower bound % "
+               "| positive years | before / after 2024-11-20 | verdict |")
+    typer.echo("|---|---|---|---|---|---|---|---|---|---|---|")
+    for s, idx_sym in (("NIFTY", "NIFTY 50"), ("BANKNIFTY", "NIFTY BANK")):
+        d = store.read(idx_sym, "day", date(2015, 12, 1), last)
+        index_day = d.assign(day=d["ts"].dt.tz_convert(IST).dt.date).set_index("day")[["open", "close"]]
+        for t in EXPIRY_TESTS:
+            tr = expiry_trades(opts, index_day, s, t, cfg.costs)
+            out.append(tr)
+            if tr.empty:
+                typer.echo(f"| {s} | {t} | 0 | | | | | | | | no data |")
+                continue
+            r = tr["net_pct"].to_numpy(dtype=float)
+            lb = bootstrap_lower_bound(r, confidence, v.bootstrap_resamples, v.bootstrap_seed)
+            years = pd.to_datetime(tr["date"]).dt.year
+            yr = tr.assign(y=years).groupby("y")["net_pct"].agg(["count", "mean"])
+            counted = yr[yr["count"] >= v.min_trades_per_year]
+            pos = int((counted["mean"] > 0).sum())
+            stable = len(counted) > 0 and Fraction(pos, len(counted)) >= v.min_positive_year_share
+            passed = len(r) >= 100 and lb > 0 and stable
+            before = tr.loc[pd.to_datetime(tr["date"]).dt.date < SEBI_CHANGE, "net_pct"].mean()
+            after = tr.loc[pd.to_datetime(tr["date"]).dt.date >= SEBI_CHANGE, "net_pct"].mean()
+            typer.echo(f"| {s} | {t} | {len(r)} | {(r > 0).mean():.1%} | {r.mean():+.1%} | "
+                       f"{np.median(r):+.1%} | "
+                       f"{r.min():+.0%} | {lb:+.1%} | {pos}/{len(counted)} | {before:+.1%} / {after:+.1%} | "
+                       f"{'PASS' if passed else 'fail'} |")
+    allt = pd.concat(out, ignore_index=True)
+    dest = runtime_paths().data_dir / "fo" / "expiry_trades.parquet"
+    allt.to_parquet(dest, index=False)
+    by_year = allt.assign(y=pd.to_datetime(allt["date"]).dt.year).pivot_table(
+        index="y", columns=["symbol", "test"], values="net_pct", aggfunc="mean")
+    typer.echo("\nMean net % of premium by year:\n")
+    typer.echo((by_year * 100).round(1).to_string())
+    typer.echo(f"\ntrades written to {dest.resolve()}")
 
 
 if __name__ == "__main__":
