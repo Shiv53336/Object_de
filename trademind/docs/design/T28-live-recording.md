@@ -1,6 +1,6 @@
-# T28 Record live market data: design (waiting for owner)
+# T28 Record live market data: design (approved, D48)
 
-Status: written 2026-12-01, after D47 (the last daily open-interest candidate failed its holdout). The owner asked for the design. No code yet.
+Status: approved by the owner 2026-12-01 with all five recommendations (D48). Written after D47 (the last daily open-interest candidate failed its holdout).
 
 ## Why
 
@@ -96,3 +96,17 @@ About 400 lines of code and 300 lines of tests, in 2 days. The first real record
    - **Recommendation:** by hand at first, a scheduled entry once it has run cleanly for a week.
 5. **Run with paper?**
    - **Recommendation:** record only. No strategy is live; paper runs can start again when a strategy earns it.
+
+## As built (2026-12-01)
+
+- **Code:**
+  - `services/recording/`: `delta.py` (the classifier), `recorder.py` (minutes, depth, saving, stalls, `meta.json`), `select.py` (instruments and strikes), `stream.py` (raw full-mode ticks, adding strikes mid-day);
+  - the `trademind record` command.
+- **Connection test, 2026-12-01 15:55-15:57 IST, after the close:**
+  - instruments: 96 stocks, 2 indices, 2 index futures;
+  - options: 164 NIFTY (41 strikes x call and put x 2 expiries) and 82 BANKNIFTY, picked from the index price;
+  - data: 5,209 ticks, all four files written, 0 stalls.
+  - The files were deleted afterwards so they cannot be mistaken for a market day.
+- **Empty book levels:** Kite reports empty depth levels with price 0, so a best bid of 0 means no bid (as after the close). The minute summaries treat 0 as missing; the raw depth snapshots keep Kite's values.
+- **Tests:** 10 in `tests/test_recording.py`.
+

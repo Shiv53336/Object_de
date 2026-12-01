@@ -120,6 +120,14 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Test A:** 269 trades, mean net R -0.231, win rate 33.8% (research: 45.4%), avg win +1.10R, avg loss -0.91R, max drawdown 74.9R. Positive only in June 2026 (+0.140R); September 2026 was -0.747R with a 9% win rate.
 - **Every long swing turn in the window:** 685 trades, -0.261R, win rate 32.6%. Test A was again slightly better than its baseline, but both lost heavily in a window that was bad for long swing turns.
 - **Decision:** test A does not go to forward paper as a candidate. Nothing was changed after the result | The owner decides the next direction (T28 recording, or the charter decision of 2027-03-31) |
+| D48 | 2026-12-01 | **Owner approves the T28 design with all 5 recommendations:**
+- **Stocks:** the ~95 Nifty 100 members that trade in F&O.
+- **Options:** NIFTY's two nearest expiries and BANKNIFTY's nearest, at +-20 strikes.
+- **Depth:** every 10 seconds.
+- **Starting:** by hand after login at first, then a Task Scheduler entry once it has run cleanly for a week.
+- **Scope:** record only, with no paper strategy alongside.
+
+Build `trademind record` | Order book, aggressor volume and intraday option OI have no history to buy or download, so they must be recorded from now on. Every market day not recorded is lost | After about 40 recorded days, the first test is specified with fixed rules, like every other |
 
 ## Findings worth knowing
 
