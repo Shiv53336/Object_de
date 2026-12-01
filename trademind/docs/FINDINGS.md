@@ -24,6 +24,9 @@ The research memory. Each test adds what it taught, not only whether it passed. 
 7. **Buying options on expiry day loses; selling earns a premium with fat tails.**
    - Long straddles: -15% to -18% of the premium, 30% wins.
    - BANKNIFTY short open-to-close passed research: +12.2% of premium, 8 of 10 years positive, worst day -402% (D49).
+9. **Momentum, slow and diversified, has the best long-run record but cannot be proven yet** (D52).
+   - Holding the 30 strongest Nifty 100 stocks, rebalanced each June and December, returned 13.7% a year (2010-2026), against 11.1% for equal weight and 10.0% for the Nifty 50, after costs.
+   - It beat equal weight in only 10 of 17 years and lagged badly in 2015-2016. 32 half-years cannot prove an edge of 2-3 points a year.
 8. **Fresh futures long positions help a little.** Long build-up beat the baseline in 9 of 11 years, but failed its holdout (D46, D47).
 
 ## What the system checks automatically (T32)
