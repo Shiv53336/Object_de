@@ -111,6 +111,15 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **B, PCR mood:** 7,811 trades, +0.029R, lower bound -0.040 at k=18, 5/11 positive, better in 7/11.
 - **C, OI gainer days:** 1,196 trades, -0.086R, win rate 38.4%, lower bound -0.188 at k=19, 4/11 positive, better in 4/11. In C the baseline row also contains the C trades, about 7% of it.
 - **Nothing was changed after the results.** Ledger lines 17-19 | Owner decides: test A's filter is the only result consistently better than its baseline. Any variant of it is a new hypothesis |
+| D47 | 2026-12-01 | **Owner: one holdout look for D46 test A (`pattern_words+oi_buildup`), although its research gate failed narrowly.** This is an exception to the charter's order (holdout only after a research pass), and it uses 1 of that strategy's 2 looks.
+- **The rule is frozen exactly as in D46.**
+- **Window:** 2026-05-01..2026-10-31, with data read only to 2026-10-31. A trade still open then closes at the last close.
+- **Pass (PLAN 9.3 condition 4):** at least `min_holdout_trades` (30) trades and mean net R above 0.
+- **Recorded:** in `ledger/holdout_looks.jsonl`.
+- **Not settled by a pass:** a pass does not make test A tradable, because research still failed. It decides whether test A goes to forward paper | Test A is the only result that beat its baseline in 9 of 11 years. Six untouched months is the fastest honest check of whether that is real. Writing the exception down keeps it visible. **Result: FAIL** (look 1 of 2, `ledger/holdout_looks.jsonl`).
+- **Test A:** 269 trades, mean net R -0.231, win rate 33.8% (research: 45.4%), avg win +1.10R, avg loss -0.91R, max drawdown 74.9R. Positive only in June 2026 (+0.140R); September 2026 was -0.747R with a 9% win rate.
+- **Every long swing turn in the window:** 685 trades, -0.261R, win rate 32.6%. Test A was again slightly better than its baseline, but both lost heavily in a window that was bad for long swing turns.
+- **Decision:** test A does not go to forward paper as a candidate. Nothing was changed after the result | The owner decides the next direction (T28 recording, or the charter decision of 2027-03-31) |
 
 ## Findings worth knowing
 
