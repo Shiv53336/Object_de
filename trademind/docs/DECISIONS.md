@@ -65,6 +65,14 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Words are split** into `@L` (1 or more touches) and `@-` (none).
 - **Unchanged from D41:** picking, embargo, pass rules and the measuring trade.
 - **Ledger:** a new hypothesis, `pattern_words+level` | Tests the owner's idea that a turn at a level a trader would draw is worth more than the same shape in empty space. One yes/no split keeps words common enough to judge. **Result: FAIL.** 487 trades, win rate 45.6%, mean net R +0.070 (step 3: +0.026), max drawdown 26.8R (step 3: 53.7R); lower bound -0.079 at k=13; positive in 6/11 years; better than all longs in 7/11; 2024, 2025 and 2026 negative again. The level test barely separates: 72% of swing lows have an earlier turn within 0.5 ATR in the past year, and over all longs mean net R is -0.006 at a level against +0.010 without. Nothing was changed after the result | A stricter level (for example 3+ touches) or a market-trend split is a new hypothesis and counts again |
+| D43 | 2026-12-01 | **T26 step 6 rules, set before the run (owner: go ahead with market trend and strong levels).**
+- **The rule:** take every long swing-low turn, whatever its shape, when (1) the Nifty 50 closed above its 200-session average on the confirmation day, from stored day candles, and (2) the turn is at a strong level: 2 or more earlier visible turns within 0.5 ATR14, so 3+ touches with this one.
+- **Nothing is fitted:** a fixed rule, not a walk-forward pick.
+- **Same as D41:** the measuring trade, the test years 2016..2026-04, and the pass checks. "Better than all longs" compares with every long turn, so it asks whether the two conditions add value.
+- **Ledger:** a new hypothesis, `pattern_words+trend_strong` | Step 5 showed two weaknesses: 72% of turns counted as "at a level", and every version lost in 2024-2026. A stronger level and a market filter address each one. One plain rule keeps the count of trials, and the room for luck, small. **Result: FAIL, and worse than buying every swing low.**
+- **Numbers:** 4,923 trades, win rate 42.0%, mean net R -0.035, max drawdown 231.1R. Lower bound -0.099 at k=14; positive in 4/11 years; better than all longs in only 3/11.
+- **What failed:** the market filter and the strong levels together picked worse turns, not better. 2024, 2025 and 2026 were still negative.
+- **Nothing was changed after the result** | Owner decides whether daily swing-turn patterns continue (D44) |
 
 ## Findings worth knowing
 

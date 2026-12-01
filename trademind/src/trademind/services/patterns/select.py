@@ -83,7 +83,8 @@ class WalkForward:
     kept: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
-CONTEXTS = ("none", "level")
+CONTEXTS = ("none", "level", "trend_strong")
+STRONG_TOUCHES = 2  # earlier turns at the level, so 3+ touches with this one (D43)
 
 
 def with_context(occ: pd.DataFrame, context: str) -> pd.DataFrame:
@@ -95,6 +96,35 @@ def with_context(occ: pd.DataFrame, context: str) -> pd.DataFrame:
         tag = np.where(occ["level_touches"] >= 1, " @L", " @-")
         return occ.assign(word=occ["word"].astype(str) + tag)
     raise ValueError(f"unknown context {context!r}; expected one of {CONTEXTS}")
+
+
+def rule_trend_strong(occ: pd.DataFrame) -> pd.Series:
+    """D43: the Nifty 50 closed above its 200-day average on the confirmation day, and the turn is at
+    a strong level (3+ touches with this one). Needs columns `market_up` and `level_touches`."""
+    return occ["market_up"].astype(bool) & (occ["level_touches"] >= STRONG_TOUCHES)
+
+
+def fixed_rule(occ: pd.DataFrame, holdout_start: date, keep: pd.Series) -> WalkForward:
+    """A rule fixed in advance (nothing is fitted): in each test year, take every long occurrence the
+    rule keeps. `all_*` stays every long occurrence, so the gate asks whether the rule adds value."""
+    longs = occ["side"] == "LONG"
+    d = occ[longs].assign(keep=keep[longs].to_numpy())
+    d["confirmed"] = pd.to_datetime(d["confirmed"]).dt.date
+    if len(d) and d["confirmed"].max() >= holdout_start:
+        raise ValueError(f"occurrences reach the holdout ({holdout_start}); rebuild them to end before it")
+    d["year"] = [c.year for c in d["confirmed"]]
+    res = WalkForward()
+    kept = []
+    for y in range(FIRST_TEST_YEAR, max(d["year"], default=FIRST_TEST_YEAR - 1) + 1):
+        test = d[d["year"] == y]
+        k = test[test["keep"]]
+        all_mean = float(test["net_r"].mean()) if len(test) else math.nan
+        res.years.append(
+            TestYear(y, ["rule"], len(test), all_mean, len(k), float(k["net_r"].mean()) if len(k) else None)
+        )
+        kept.append(k)
+    res.kept = pd.concat(kept) if kept else d.iloc[:0]
+    return res
 
 
 def walk_forward(occ: pd.DataFrame, holdout_start: date, context: str = "none") -> WalkForward:
