@@ -165,6 +165,27 @@ Build `trademind record` | Order book, aggressor volume and intraday option OI h
   - `trademind learn [--write]`, which diagnoses every saved test and proposes the next one by fixed rules.
 - **Proposals are suggestions:** each runs only after owner approval, as a new ledger hypothesis.
 - **First finding the loop produced itself:** daily long swing turns do better with the Nifty below its 200-day average (about +0.13R to +0.28R, against about 0R above). That is the opposite of D43's uptrend filter. It was seen on all research years, so it is a candidate for forward paper, not a result | The owner said the system was not learning. The lessons existed but lived only in the chat and in single decisions. Writing them down, and making every test produce a diagnosis, turns a list of failures into a record that guides the next test | The rules in `propose` change only with the owner's approval |
+| D52 | 2026-12-01 | **Momentum portfolio test (T33), rules set before the run.** It follows NSE's Nifty200 Momentum 30 method on the data we have.
+- **Universe:** the point-in-time Nifty 100 members with Kite day candles.
+- **Rebalance:** at the close of the last session of June and of December, 2010-06..2025-12. The last period runs to 2026-04-30, the research end.
+- **Score:**
+  - 6-month (126-session) and 12-month (252-session) price returns, each divided by the annualised volatility of daily log returns over 252 sessions;
+  - each ratio z-scored across that day's members, and the score is their mean;
+  - a member needs 252 sessions of history.
+- **Holdings:** the top 30 by score, equal weight, held to the next rebalance and left to drift. A stock whose data ends is held at its last close as cash.
+- **Costs:** delivery costs (PLAN 7) on the traded value at each rebalance, on a Rs 10 lakh portfolio, plus 5 bps slippage a side.
+- **Benchmark:** the same rules holding every member equally, with the same costs. The Nifty 50 price index is reported too.
+- **Pass:**
+  - the mean half-year excess return over the benchmark has a bootstrap lower bound above 0, with Bonferroni k from the ledger;
+  - and momentum beats the benchmark in at least 2/3 of calendar years.
+- **Ledger:** one hypothesis, `momentum_30` v1.
+- **Known bias:** stocks Kite no longer serves (10-17% of member-days in 2010-2013) are missing from both portfolios | The best-evidenced strategy for Indian large caps in published research (NSE whitepaper; Maheshwari and Dhankar). It is a different style: two rebalances a year, aiming to beat the market rather than to win single trades. **Result: FAIL on the strict gate, but the best long-run result of any test** (ledger line 27, k=27).
+- **CAGR, 2010-06..2026-04, prices only:** momentum 13.7%, equal-weight members 11.1%, Nifty 50 10.0%.
+- **Max drawdown:** momentum -41.0%, equal weight -43.2%.
+- **Costs:** turnover 83% a rebalance, about 0.15% of the portfolio each time.
+- **Against equal weight:** mean half-year excess +1.39%, but the lower bound is -2.87%. It beat equal weight in 10 of 17 years (needs 12), lagging badly in 2015 (-16 points) and 2016 (-12).
+- **Why it fails the gate:** 32 half-years cannot prove an edge of about 2-3 points a year. That is consistent with the literature: momentum pays on average over decades and goes through multi-year droughts.
+- **Nothing was changed after the result** | Owner decides whether a long-run portfolio approach fits the project's aim | |
 
 ## Findings worth knowing
 

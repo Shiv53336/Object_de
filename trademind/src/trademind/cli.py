@@ -79,9 +79,16 @@ from trademind.services.market_data.adjust import AdjustedSource, overnight_jump
 from trademind.services.market_data.source import DataSource, validate_bars
 from trademind.services.market_data.store import CsvSource, ParquetStore
 from trademind.services.market_data.synthetic import SyntheticSource
+from trademind.services.momentum import TOP as MOM_TOP
+from trademind.services.momentum import all_members as mom_all
+from trademind.services.momentum import backtest as mom_backtest
+from trademind.services.momentum import cagr as mom_cagr
+from trademind.services.momentum import max_drawdown as mom_dd
+from trademind.services.momentum import rebalance_rows
+from trademind.services.momentum import top_n as mom_top_n
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
-from trademind.services.paper_broker.costs import slippage_fraction
+from trademind.services.paper_broker.costs import compute_costs, slippage_fraction
 from trademind.services.patterns.chart import chart_svg, page
 from trademind.services.patterns.intraday import bars_15, symbol_events_15
 from trademind.services.patterns.levels import levels_at
@@ -1866,6 +1873,84 @@ def learn(
         new = f"{head}{LEARN_START}\n{stamp}{body}\n{LEARN_END}{tail}"
         path.write_text(new, encoding="utf-8", newline="\n")
         typer.echo(f"\nupdated {path.resolve()}")
+
+
+@app.command("momentum")
+def momentum(
+    end: Annotated[str, typer.Option(help="Last date (before the holdout)")] = "2026-04-30",
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    config_dir: ConfigDir = None,
+) -> None:
+    """T33 (D52): top-30 momentum on the point-in-time Nifty 100, rebalanced each June and December,
+    against an equal-weight portfolio of every member; one ledger hypothesis."""
+    cfg = load_config(config_dir)
+    v = cfg.settings.validation
+    last = _date(end)
+    check_split(cfg, date(2010, 1, 1), last, "research")
+    u = load_universe_named(cfg, universe)
+    store = ParquetStore(runtime_paths().bars_dir)
+    cols = {}
+    for sym in u.data_symbols():
+        d = store.read(sym, "day", date(2009, 1, 1), last)
+        if len(d):
+            s = d.set_index(d["ts"].dt.tz_convert(IST).dt.date)["close"].astype(float)
+            cols[sym] = s[~s.index.duplicated(keep="last")]  # a few stored day files repeat a date
+    nifty = store.read("NIFTY 50", "day", date(2009, 1, 1), last)
+    nifty = nifty.set_index(nifty["ts"].dt.tz_convert(IST).dt.date)["close"].astype(float)
+    nifty = nifty[~nifty.index.duplicated(keep="last")]
+    closes = pd.DataFrame(cols).reindex(nifty.index).sort_index()
+    dates = list(closes.index)
+    rebal = rebalance_rows(dates, date(2010, 6, 1), last)
+    end_row = len(dates) - 1
+    notional = 1_000_000 / MOM_TOP
+    side = (compute_costs(Segment.EQ_DELIVERY, notional, 0.0, cfg.costs).total
+            + compute_costs(Segment.EQ_DELIVERY, 0.0, notional, cfg.costs).total) / (2 * notional)
+    rate = side + slippage_fraction(Segment.EQ_DELIVERY, cfg.costs)
+
+    def members_on(d: date) -> list[str]:
+        return sorted(u.tradable_on(d))
+
+    mom = mom_backtest(closes, members_on, rebal, end_row, mom_top_n(), rate)
+    bench = mom_backtest(closes, members_on, rebal, end_row, mom_all, rate)
+    pm, pb = pd.DataFrame(mom.periods), pd.DataFrame(bench.periods)
+    excess = (pm["return"] - pb["return"]).to_numpy()
+    ledger = ResearchLedger(ledger_dir(cfg))
+    mom_settings = {"top": MOM_TOP, "short": 126, "long": 252, "rebalance": "Jun/Dec", "rate": rate}
+    sh = select_settings_hash(mom_settings)
+    ledger.record_hypothesis(Hypothesis("momentum_30", "1", "day", sh, u.id), run_id=f"d52-{sh}",
+                             period_start=dates[rebal[0]], period_end=last, source="parquet")
+    k = ledger.distinct_hypotheses()
+    lb = bootstrap_lower_bound(excess, 1 - 0.05 / k, v.bootstrap_resamples, v.bootstrap_seed)
+    yearly = pd.DataFrame({"mom": mom.equity, "bench": bench.equity})
+    yearly.index = pd.to_datetime(yearly.index)
+    yr = yearly.resample("YE").last().pct_change()
+    yr.iloc[0] = yearly.resample("YE").last().iloc[0] / yearly.iloc[0] - 1
+    beat = int((yr["mom"] > yr["bench"]).sum())
+    n_eq = nifty.loc[mom.equity.index[0]:]
+    typer.echo(f"Momentum top {MOM_TOP} vs equal-weight members, {dates[rebal[0]]}..{dates[end_row]}, "
+               f"{len(pm)} half-years, cost {rate:.3%} of traded value, Bonferroni k={k}\n")
+    typer.echo("| year | momentum | equal weight | Nifty 50 |\n|---|---|---|---|")
+    ny = n_eq.copy()
+    ny.index = pd.to_datetime(ny.index)
+    nyr = ny.resample("YE").last().pct_change()
+    nyr.iloc[0] = ny.resample("YE").last().iloc[0] / ny.iloc[0] - 1
+    for y, r in yr.iterrows():
+        typer.echo(f"| {y.year} | {r['mom']:+.1%} | {r['bench']:+.1%} | {nyr.get(y, float('nan')):+.1%} |")
+    typer.echo(f"\nCAGR: momentum {mom_cagr(mom.equity):.1%}, equal weight {mom_cagr(bench.equity):.1%}, "
+               f"Nifty 50 {mom_cagr(n_eq):.1%} (prices only, no dividends)")
+    typer.echo(f"Max drawdown: momentum {mom_dd(mom.equity):.1%}, equal weight {mom_dd(bench.equity):.1%}")
+    typer.echo(f"Average turnover per rebalance: {pm['turnover'].mean():.0%}, cost per rebalance "
+               f"{pm['cost'].mean():.2%}")
+    stable = Fraction(beat, len(yr)) >= v.min_positive_year_share
+    passed = lb > 0 and stable
+    typer.echo(f"\nHalf-year excess over equal weight: mean {excess.mean():+.2%}, lower bound {lb:+.2%}; "
+               f"beat it in {beat}/{len(yr)} years")
+    typer.echo(f"VERDICT: {'PASS' if passed else 'FAIL'} (lower bound > 0 and beat in 2/3 of years)")
+    typer.echo(f"Latest holdings ({pm.iloc[-1]['start']}): {pm.iloc[-1]['holdings']}")
+    out = runtime_paths().data_dir / "momentum"
+    out.mkdir(parents=True, exist_ok=True)
+    pm.to_parquet(out / "periods.parquet", index=False)
 
 
 if __name__ == "__main__":
