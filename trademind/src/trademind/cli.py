@@ -1133,6 +1133,8 @@ def patterns_walkforward(
     universe: Annotated[str, typer.Option(help="Membership file the occurrences were counted on")]
     = "universe/nifty100.csv",
     length: Annotated[int, typer.Option(help="Swings per word (as counted)")] = WORD_LENGTH,
+    context: Annotated[str, typer.Option(help="none (step 3) | level: split words by whether the turn "
+                                         "was at a support or resistance level (step 5, D42)")] = "none",
     config_dir: ConfigDir = None,
 ) -> None:
     """Step 3 (T26, D41): pick words on past years only, take them in the next year, judge all test
@@ -1145,23 +1147,26 @@ def patterns_walkforward(
     occ = pd.read_parquet(path)
     try:
         u = load_universe_named(cfg, universe)
-        wf = walk_forward_words(occ, cfg.settings.validation.holdout_start)
+        wf = walk_forward_words(occ, cfg.settings.validation.holdout_start, context)
     except (TrademindError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     word_settings = {"length": length, "size_cuts": list(SIZE_CUTS), "atr_mult": ATR_MULT,
                      "rule": asdict(WordRule())}
+    if context != "none":  # step 3's hypothesis key stays as it was recorded
+        word_settings["context"] = context
     ledger = ResearchLedger(ledger_dir(cfg))
     first, last = pd.to_datetime(occ["confirmed"]).min().date(), pd.to_datetime(occ["confirmed"]).max().date()
     sh = select_settings_hash(word_settings)
-    ledger.record_hypothesis(Hypothesis("pattern_words", SELECT_VERSION, "day", sh, u.id),
+    hyp_id = "pattern_words" if context == "none" else f"pattern_words+{context}"
+    ledger.record_hypothesis(Hypothesis(hyp_id, SELECT_VERSION, "day", sh, u.id),
                              run_id=f"t26-{sh}", period_start=first, period_end=last, source="parquet")
     k = ledger.distinct_hypotheses()
     g = select_gate(wf, k, cfg.settings.validation)
-    typer.echo(f"Walk-forward over {len(wf.years)} test years, long side, {len(occ)} occurrences "
+    typer.echo(f"Walk-forward ({context}) over {len(wf.years)} test years, long side, {len(occ)} occurrences "
                f"({first}..{last}), Bonferroni k={k}\n")
     typer.echo(select_report(wf, g))
-    out = runtime_paths().data_dir / "patterns" / f"walkforward_{length}.parquet"
+    out = runtime_paths().data_dir / "patterns" / f"walkforward_{length}_{context}.parquet"
     wf.kept.to_parquet(out, index=False)
     typer.echo(f"\nkept trades written to {out.resolve()}")
 

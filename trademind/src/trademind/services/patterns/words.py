@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from trademind.services.paper_broker.costs import compute_costs, slippage_fraction
+from trademind.services.patterns.levels import touches_at
 from trademind.services.patterns.swings import ATR_MULT, Pivot, atr, find_swings
 from trademind.shared.config import AppConfig
 from trademind.shared.enums import Segment
@@ -164,6 +165,8 @@ def symbol_events(
                 "pivot_date": days[p.i],
                 "word": " ".join(word),
                 "side": "LONG" if long else "SHORT",
+                # earlier turns within TOL_ATR of this pivot, visible at confirmation (step 5, D42)
+                "level_touches": touches_at(p, piv, a, p.confirmed),
                 **t,
             }
         )

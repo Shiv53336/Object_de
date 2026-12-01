@@ -59,6 +59,12 @@ The owner asked for the build to be completed end to end, with design decisions 
 - **Pass, on all test years together:** 100+ trades; a day-block lower bound above 0 at Bonferroni k (ledger); positive in 2/3 of years; better than all longs in 2/3 of years.
 - **The procedure:** one ledger hypothesis, `pattern_words` v1, ledger line 12.
 - **Result:** 1,232 trades, win rate 43.2%, mean net R +0.026, lower bound -0.086 at k=12, positive in 6/11 years, better than all longs in 6/11, max drawdown 53.7R | The "buy the turn after a run of lower highs and lower lows" words were picked in most years (LH1 LL2 LH1 LL2 in all 11), so the shape is stable. But the edge seen in step 2 (about +0.1R) shrank to +0.026R on unseen years and was negative in 2016, 2018 and 2024-2026. That is the luck that step 2 warned about. No parameter was changed after the result | A new version (for example, where the pattern sits against drawn support and resistance, or the market regime) is a new hypothesis and counts again |
+| D42 | 2026-12-01 | **T26 step 5 rules, set before the run (owner: go ahead).**
+- **Levels:** zones of 2+ swing points (highs and lows together), each touch within 0.5 ATR14 of its neighbour, a zone at most 1 ATR wide, from pivots confirmed by the day and lying in the last 250 sessions.
+- **Each occurrence** records `level_touches`: earlier turns within 0.5 ATR of its last pivot, as visible on the confirmation day.
+- **Words are split** into `@L` (1 or more touches) and `@-` (none).
+- **Unchanged from D41:** picking, embargo, pass rules and the measuring trade.
+- **Ledger:** a new hypothesis, `pattern_words+level` | Tests the owner's idea that a turn at a level a trader would draw is worth more than the same shape in empty space. One yes/no split keeps words common enough to judge | Result recorded below when run |
 
 ## Findings worth knowing
 

@@ -83,9 +83,23 @@ class WalkForward:
     kept: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
-def walk_forward(occ: pd.DataFrame, holdout_start: date) -> WalkForward:
+CONTEXTS = ("none", "level")
+
+
+def with_context(occ: pd.DataFrame, context: str) -> pd.DataFrame:
+    """`level` (step 5, D42): each word is split by whether the turn happened at a visible level,
+    `@L` with one or more earlier turns within half an ATR, `@-` without."""
+    if context == "none":
+        return occ
+    if context == "level":
+        tag = np.where(occ["level_touches"] >= 1, " @L", " @-")
+        return occ.assign(word=occ["word"].astype(str) + tag)
+    raise ValueError(f"unknown context {context!r}; expected one of {CONTEXTS}")
+
+
+def walk_forward(occ: pd.DataFrame, holdout_start: date, context: str = "none") -> WalkForward:
     """Long occurrences only. Refuses a table that reaches the holdout."""
-    d = occ[occ["side"] == "LONG"].copy()
+    d = with_context(occ[occ["side"] == "LONG"], context).copy()
     d["confirmed"] = pd.to_datetime(d["confirmed"]).dt.date
     if len(d) and d["confirmed"].max() >= holdout_start:
         raise ValueError(f"occurrences reach the holdout ({holdout_start}); rebuild them to end before it")
