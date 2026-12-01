@@ -62,7 +62,7 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T25 | Walk-forward filter model (learned filter, part 2) | design first | dropped (D39): no ML filter |
 | T26 | Chart reading and self-discovered patterns | small steps, owner checks each | steps 1 and 2 built: swing points (`patterns chart`), pattern words counted with a fixed trade (`patterns count`, D40); step 3 run: FAIL (D41); step 4 built: support and resistance levels from swing points (`patterns chart` draws them); step 5 run: FAIL (D42: +0.070R, 6/11 years); step 6 (market trend + strong levels) run: FAIL (D43: -0.035R, 4/11 years); 15-minute version (D44) run: FAIL (-0.061R, 1/7 years); confluence voting (D45) run: FAIL (+0.003R, 4/11 years); next: owner decides |
 | T27 | Liquidity sweep tag on pattern words | small | backlog (owner, 2026-12-01) |
-| T28 | Record live market data: depth, tick delta, option chain OI | design first | design written (`docs/design/T28-live-recording.md`), waiting for owner |
+| T28 | Record live market data: depth, tick delta, option chain OI | design first | approved (D48) and built: `trademind record`; connection test on 2026-12-01 after the close passed (96 stocks, 246 options); first full market day next |
 | T29 | Daily OI and PCR history from NSE F&O bhavcopy | small | built (`data fo-download`, 2016-2026) and tested (D46): long build-up, PCR mood and OI gainer days all FAIL; long build-up closest (+0.047R, better than baseline 9/11 years); its holdout look (D47) FAILED: -0.231R, win rate 33.8% |
 
 ---

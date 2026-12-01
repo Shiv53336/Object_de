@@ -195,6 +195,22 @@ trademind events summary                   # per detector, timeframe and year
 - **Before the build**, run `trademind data crosscheck` on a few stocks. A stock whose minute candles are not split-adjusted shows a block of failed days starting at the split (T24 section 1).
 - **The build writes no ledger lines and no journal run.** Nothing is judged until T25.
 
+## Live recording (T28): every market day
+
+```powershell
+trademind login        # by 09:00
+trademind record       # leave it running until 15:40; Ctrl+C stops it cleanly
+```
+
+- **Where it saves:** `data/live_recorded/<date>/`:
+  - `stocks_1m`, `index_1m` and `options_1m`, each minute;
+  - `depth_10s`, the 5-level book every 10 seconds;
+  - `meta.json`, with tick counts, stalls, reconnects and strike changes.
+- **Restarting:** a restart the same day carries on into the same files. At most the last 5 minutes before a crash are lost, and the first minute after a restart is marked `partial`.
+- **Disk:** it refuses to start with less than 1 GB free. Expect about 10-20 MB a day.
+- **No orders:** it is read-only and places nothing.
+- **First test:** after about 40 recorded days, the first test is specified with fixed rules (D48).
+
 ## When something fails
 
 | Symptom | Likely cause | Fix |

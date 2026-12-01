@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import time
 import webbrowser
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
+from datetime import time as dtime
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -84,6 +86,15 @@ from trademind.services.patterns.swings import ATR_MULT, atr, find_swings
 from trademind.services.patterns.words import LENGTH as WORD_LENGTH
 from trademind.services.patterns.words import SIZE_CUTS, simulate, symbol_events, word_summary, word_svg
 from trademind.services.patterns.words import Rule as WordRule
+from trademind.services.recording.recorder import Recorder
+from trademind.services.recording.select import (
+    INDICES,
+    base_instruments,
+    needs_recenter,
+    option_instruments,
+    strike_step,
+)
+from trademind.services.recording.stream import RawTickStream
 from trademind.services.strategy_engine.events import build_detectors
 from trademind.services.strategy_engine.registry import available, build_instances
 from trademind.services.strategy_engine.swing import build_swing_instances
@@ -1482,6 +1493,84 @@ def patterns_walkforward(
     out = runtime_paths().data_dir / "patterns" / f"walkforward_{length}_{context}{suffix}.parquet"
     wf.kept.to_parquet(out, index=False)
     typer.echo(f"\nkept trades written to {out.resolve()}")
+
+
+@app.command("record")
+def record(
+    until: Annotated[str, typer.Option(help="Stop time, HH:MM (IST)")] = "15:40",
+    universe: Annotated[str, typer.Option(help="Membership file for today's stocks")]
+    = "universe/nifty100.csv",
+    min_free_gb: Annotated[float, typer.Option(help="Refuse to start with less free disk than this")] = 1.0,
+    config_dir: ConfigDir = None,
+) -> None:
+    """T28 (D48): record live depth, estimated buy/sell volume and option OI until `until`.
+    Read-only. Run after `trademind login`; a restart the same day carries on into the same files."""
+    cfg = load_config(config_dir)
+    data_dir = runtime_paths().data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(data_dir).free / 1e9
+    if free < min_free_gb:
+        typer.echo(f"error: only {free:.1f} GB free; recording needs at least {min_free_gb:g} GB", err=True)
+        raise typer.Exit(2)
+    now = _now()
+    today = now.date()
+    hh, mm = (int(x) for x in until.split(":"))
+    end = at(today, dtime(hh, mm))
+    if now >= end:
+        typer.echo(f"it is past {until}: nothing to record today")
+        return
+    key, token, _, directory = _kite(today)
+    members = set(load_universe_named(cfg, universe).tradable_on(today))
+    base = base_instruments(directory.dump, members, today)
+    out_dir = data_dir / "live_recorded" / today.isoformat()
+    rec = Recorder(dict(base), out_dir)
+    index_name = {t: i.underlying for t, i in base.items() if i.kind == "index"}
+    steps = {name: strike_step(directory.dump, name, today) for name in INDICES.values()}
+    spot: dict[str, float] = {}
+    centres: dict[str, float] = {}
+
+    def on_raw(ticks: list[dict], received: pd.Timestamp) -> None:
+        rec.on_ticks(ticks, received)
+        for tk in ticks:
+            name = index_name.get(int(tk.get("instrument_token", -1)))
+            if name and tk.get("last_price"):
+                spot[name] = float(tk["last_price"])
+
+    stream = RawTickStream(key, token, {t: i.symbol for t, i in base.items()}, on_raw, _now)
+    kinds = {k: sum(i.kind == k for i in base.values()) for k in ("stock", "index", "fut")}
+    typer.echo(f"recording {kinds['stock']} stocks, {kinds['index']} indices, {kinds['fut']} index futures "
+               f"until {until} into {out_dir.resolve()} ({free:.1f} GB free); options from 09:15")
+    open_t, close_t = cfg.settings.session.open, dtime(15, 30)
+    stream.start()
+    last_note = now
+    try:
+        with keep_awake():
+            while (now := _now()) < end:
+                rec.clock(now, in_market=open_t <= now.time() <= close_t)
+                if now.time() >= open_t:
+                    for name, s in list(spot.items()):
+                        if name in centres and not needs_recenter(centres[name], s, steps[name]):
+                            continue
+                        opts = option_instruments(directory.dump, name, s, today)
+                        new = {t: i for t, i in opts.items() if t not in rec.instruments}
+                        centres[name] = s
+                        if new:
+                            rec.add_instruments(new, f"{now:%H:%M} {name} at {s:.0f}: +{len(new)} options")
+                            stream.add_tokens({t: i.symbol for t, i in new.items()})
+                            typer.echo(f"{now:%H:%M} {name} at {s:.0f}: recording {len(new)} more options")
+                if now - last_note >= pd.Timedelta(minutes=15):
+                    typer.echo(f"{now:%H:%M} {rec.meta['ticks']} ticks, {rec.meta['flushes']} saves, "
+                               f"{len(rec.meta['stalls'])} stalls, {stream.reconnects} reconnects")
+                    last_note = now
+                time.sleep(1)
+    except KeyboardInterrupt:
+        typer.echo("stopped by hand")
+    finally:
+        stream.stop()
+        rec.meta["reconnects"] = stream.reconnects
+        rec.finish(_now())
+    typer.echo(f"done: {rec.meta['ticks']} ticks, {len(rec.meta['stalls'])} stalls; "
+               f"files in {out_dir.resolve()}")
 
 
 if __name__ == "__main__":

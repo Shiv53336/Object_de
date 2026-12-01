@@ -46,7 +46,7 @@ def read_zip(content: bytes) -> pd.DataFrame:
         names = [n for n in z.namelist() if n.lower().endswith(".csv")]
         if len(names) != 1:
             raise ValueError(f"expected one CSV in the zip, found {z.namelist()}")
-        raw = pd.read_csv(z.open(names[0]), dtype=str)
+        raw = pd.read_csv(io.BytesIO(z.read(names[0])), dtype=str, encoding="utf-8")
     raw.columns = [c.strip() for c in raw.columns]
     if "INSTRUMENT" in raw.columns:
         typ = raw["INSTRUMENT"].str.strip()
