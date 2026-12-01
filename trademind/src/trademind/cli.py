@@ -62,7 +62,7 @@ from trademind.services.learning.ledger import (
     config_universe_id,
     ledger_dir,
 )
-from trademind.services.learning.metrics import scoreboard, to_markdown
+from trademind.services.learning.metrics import max_drawdown, scoreboard, to_markdown
 from trademind.services.learning.validation import format_report, promotion_report, session_coverage
 from trademind.services.market_data.adjust import AdjustedSource, overnight_jumps
 from trademind.services.market_data.source import DataSource, validate_bars
@@ -1327,6 +1327,97 @@ def patterns_oi_gainers(
     typer.echo(select_report(wf, g))
 
 
+def _word_hypothesis(length: int, context: str, timeframe: str) -> tuple[str, str]:
+    """(strategy id, settings hash) of a pattern-word test: the ledger key for walkforward and holdout."""
+    word_settings: dict = {"length": length, "size_cuts": list(SIZE_CUTS), "atr_mult": ATR_MULT,
+                           "rule": asdict(WordRule())}
+    if context != "none":  # step 3's hypothesis key stays as it was recorded
+        word_settings["context"] = context
+    if timeframe != "day":
+        word_settings |= {"timeframe": timeframe, "sides": ["LONG", "SHORT"], "first_test_year": 2019}
+    if context == "trend_strong":
+        word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200}
+    if context == "oi_buildup":
+        word_settings |= {"buildup_days": BUILDUP_DAYS, "jump": JUMP}
+    if context == "pcr_mood":
+        word_settings |= {"pcr_window": PCR_WINDOW, "pcr_min": PCR_MIN}
+    if context == "votes":
+        word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200, "stock_sma": 50,
+                          "min_votes": MIN_VOTES}
+    hyp_id = "pattern_words" if context == "none" else f"pattern_words+{context}"
+    return hyp_id, select_settings_hash(word_settings)
+
+
+@patterns_app.command("holdout")
+def patterns_holdout(
+    context: Annotated[str, typer.Option(help="The frozen rule to check: oi_buildup (D47)")] = "oi_buildup",
+    universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
+    = "universe/nifty100.csv",
+    config_dir: ConfigDir = None,
+) -> None:
+    """One holdout look (D47) for a frozen daily pattern rule: occurrences confirmed in the fixed
+    holdout window, data read only to its end, recorded in ledger/holdout_looks.jsonl."""
+    if context != "oi_buildup":
+        typer.echo("error: only oi_buildup has an owner-approved holdout look (D47)", err=True)
+        raise typer.Exit(2)
+    cfg = load_config(config_dir)
+    v = cfg.settings.validation
+    window = (v.holdout_start, v.holdout_end)
+    check_split(cfg, *window, "holdout")
+    u = load_universe_named(cfg, universe)
+    hyp_id, sh = _word_hypothesis(WORD_LENGTH, context, "day")
+    h = Hypothesis(hyp_id, SELECT_VERSION, "day", sh, u.id)
+    ledger = ResearchLedger(ledger_dir(cfg))
+    if h.key not in {r["key"] for r in ledger.hypotheses()}:
+        typer.echo(f"error: no research run of {h.key} in the ledger: run the walkforward first", err=True)
+        raise typer.Exit(2)
+    used = ledger.looks(hyp_id, window)
+    if len(used) >= v.max_holdout_evals:
+        typer.echo(f"error: {hyp_id} has used its {v.max_holdout_evals} holdout looks", err=True)
+        raise typer.Exit(2)
+    store = ParquetStore(runtime_paths().bars_dir)
+    rows = []
+    for sym in u.data_symbols():
+        ss = [st for st in u.stints if st.kite_symbol == sym]
+        if not any(st.start <= window[1] and (st.end is None or st.end >= window[0]) for st in ss):
+            continue
+        d = store.read(sym, "day", date(2009, 1, 1), window[1])
+        if d.empty:
+            continue
+        for ev in symbol_events(d, sym, cfg, WORD_LENGTH):
+            day = ev["confirmed"]
+            if ev["side"] == "LONG" and window[0] <= day <= window[1] and any(st.covers(day) for st in ss):
+                rows.append(ev)
+    occ = pd.DataFrame(rows)
+    fo = _fo_table()
+    fo = fo[pd.to_datetime(fo["date"]).dt.date <= window[1]]
+    lb = long_buildup(per_symbol(fo))
+    found = pd.Series(lb["buildup"].to_numpy(), index=pd.MultiIndex.from_arrays([lb["symbol"], lb["date"]]))
+    keep = found.reindex(pd.MultiIndex.from_arrays([occ["symbol"], occ["confirmed"]])).fillna(False)
+    kept = occ[keep.astype(bool).to_numpy()]
+    r = kept["net_r"].to_numpy(dtype=float)
+    n, mean = len(r), (float(r.mean()) if len(r) else float("nan"))
+    passed = n >= v.min_holdout_trades and mean > 0
+    ledger.record_look(h, window=window, period=window, research_run_id=f"t26-{sh}",
+                       holdout_run_id=f"t29h-{sh}", passed=passed, source="parquet")
+    out = runtime_paths().data_dir / "patterns" / f"holdout_{context}.parquet"
+    kept.to_parquet(out, index=False)
+    win = r > 0
+    typer.echo(f"Holdout look {len(used) + 1} of {v.max_holdout_evals} for {hyp_id}, "
+               f"{window[0]}..{window[1]}")
+    typer.echo(f"all long turns in the window: {len(occ)}, mean net R {occ['net_r'].mean():+.3f}, "
+               f"win rate {(occ['net_r'] > 0).mean():.1%}")
+    typer.echo(f"test A kept: {n} trades, mean net R {mean:+.3f}, win rate {win.mean():.1%}, "
+               f"avg win {r[win].mean():+.2f}R, avg loss {r[~win].mean():+.2f}R, "
+               f"max drawdown {max_drawdown(r):.1f}R")
+    by_month = kept.assign(m=pd.to_datetime(kept["confirmed"]).dt.strftime("%Y-%m")).groupby("m")["net_r"]
+    for m, s in by_month:
+        typer.echo(f"  {m}: {len(s)} trades, mean {s.mean():+.3f}R, win rate {(s > 0).mean():.0%}")
+    typer.echo(f"exits: {kept['exit_reason'].value_counts().to_dict()}")
+    verdict = "PASS" if passed else "FAIL"
+    typer.echo(f"\nVERDICT: {verdict} (needs {v.min_holdout_trades}+ trades and mean > 0)")
+
+
 @patterns_app.command("walkforward")
 def patterns_walkforward(
     universe: Annotated[str, typer.Option(help="Membership file the occurrences were counted on")]
@@ -1378,25 +1469,9 @@ def patterns_walkforward(
     except (TrademindError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    word_settings = {"length": length, "size_cuts": list(SIZE_CUTS), "atr_mult": ATR_MULT,
-                     "rule": asdict(WordRule())}
-    if context != "none":  # step 3's hypothesis key stays as it was recorded
-        word_settings["context"] = context
-    if timeframe != "day":
-        word_settings |= {"timeframe": timeframe, "sides": ["LONG", "SHORT"], "first_test_year": 2019}
-    if context == "trend_strong":
-        word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200}
-    if context == "oi_buildup":
-        word_settings |= {"buildup_days": BUILDUP_DAYS, "jump": JUMP}
-    if context == "pcr_mood":
-        word_settings |= {"pcr_window": PCR_WINDOW, "pcr_min": PCR_MIN}
-    if context == "votes":
-        word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200, "stock_sma": 50,
-                          "min_votes": MIN_VOTES}
     ledger = ResearchLedger(ledger_dir(cfg))
     first, last = pd.to_datetime(occ["confirmed"]).min().date(), pd.to_datetime(occ["confirmed"]).max().date()
-    sh = select_settings_hash(word_settings)
-    hyp_id = "pattern_words" if context == "none" else f"pattern_words+{context}"
+    hyp_id, sh = _word_hypothesis(length, context, timeframe)
     ledger.record_hypothesis(Hypothesis(hyp_id, SELECT_VERSION, timeframe, sh, u.id),
                              run_id=f"t26-{sh}", period_start=first, period_end=last, source="parquet")
     k = ledger.distinct_hypotheses()
