@@ -60,7 +60,10 @@ The research core is built and tested (see "Done"). The cards below are the rema
 | T23 | Stock sessions ending at 15:14 (closing auction) | small | done (D37: no setting change, engine test added) |
 | T24 | Setup events, features and labels (learned filter, part 1) | design first | approved (D38) and built: detectors (STRATEGIES Part F), `data download --universe`, `events build`, `events summary`; **next: the 2016-2026 download, then the build** |
 | T25 | Walk-forward filter model (learned filter, part 2) | design first | dropped (D39): no ML filter |
-| T26 | Chart reading and self-discovered patterns | small steps, owner checks each | steps 1 and 2 built: swing points (`patterns chart`), pattern words counted with a fixed trade (`patterns count`, D40); step 3 run: FAIL (D41); step 4 built: support and resistance levels from swing points (`patterns chart` draws them); step 5 run: FAIL (D42: +0.070R, 6/11 years); step 6 (market trend + strong levels) run: FAIL (D43: -0.035R, 4/11 years); next: owner decides |
+| T26 | Chart reading and self-discovered patterns | small steps, owner checks each | steps 1 and 2 built: swing points (`patterns chart`), pattern words counted with a fixed trade (`patterns count`, D40); step 3 run: FAIL (D41); step 4 built: support and resistance levels from swing points (`patterns chart` draws them); step 5 run: FAIL (D42: +0.070R, 6/11 years); step 6 (market trend + strong levels) run: FAIL (D43: -0.035R, 4/11 years); 15-minute version (D44) run: FAIL (-0.061R, 1/7 years); next: owner decides |
+| T27 | Liquidity sweep tag on pattern words | small | backlog (owner, 2026-12-01) |
+| T28 | Record live market data: depth, tick delta, option chain OI | design first | backlog (owner, 2026-12-01) |
+| T29 | Daily OI and PCR history from NSE F&O bhavcopy | small | backlog (owner, 2026-12-01) |
 
 ---
 
@@ -187,3 +190,31 @@ D36. Build the data for a learned filter: 1-minute history for the point-in-time
 ## T25 Walk-forward filter model [design first]
 
 D36. Train a filter on T24's events, year by year on past data only, and test it on the following year. It passes only if the filtered events beat taking every event and stay above zero after costs in most years. Each filter tested is a hypothesis for Bonferroni.
+
+## T27 Liquidity sweep tag on pattern words [small, backlog]
+
+Owner idea, 2026-12-01: liquidity sweeps, traps and rejection.
+- **The tag:** a swing that pokes just past a strong level (3+ touches, T26 step 4), then is confirmed back inside it.
+- **Where it applies:** add it to the words on daily and 15-minute charts, and test it walk-forward like D41.
+- **Prior work:** C.2 `failed_orb_fade` and C.6 `sweep_reversal` already lost 0.19-0.30R before costs in phase 1 (D33). This is the chart-reading version, not a rerun of them.
+- **Counting:** a new hypothesis.
+
+## T28 Record live market data [design first, backlog]
+
+Owner idea, 2026-12-01: order book depth, volume delta, option chain OI build-up and PCR shifts.
+- **No history to test on:** Kite serves no history of depth, aggressor volume or intraday OI for expired contracts, so there is nothing to backtest.
+- **The task:** record during market hours from the existing Kite stream:
+  - 5-level depth snapshots;
+  - ticks, to estimate buy/sell delta;
+  - option chain OI and PCR for NIFTY and BANKNIFTY each minute.
+- **Store:** `data/live_recorded/`, apart from the research store.
+- **Cost of waiting:** the clock only starts when recording does. Testing needs 2-3 months of it.
+- **Before code:** a design covering storage size, the laptop being on, and the daily Kite login.
+
+## T29 Daily OI and PCR history [small, backlog]
+
+Owner idea, 2026-12-01.
+- **Source:** NSE's free daily F&O bhavcopy files, with OI per contract.
+- **Build:** daily put-call ratio and OI build-up by strike, for NIFTY, BANKNIFTY and F&O stocks.
+- **Use:** test them as context on the daily and 15-minute pattern words, for example an OI wall acting as a level, or PCR shifts as market mood.
+- **Untrusted downloads:** each goes in its own directory (CLAUDE.md).

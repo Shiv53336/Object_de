@@ -58,6 +58,7 @@ from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
 from trademind.services.patterns.chart import chart_svg, page
+from trademind.services.patterns.intraday import bars_15, symbol_events_15
 from trademind.services.patterns.levels import levels_at
 from trademind.services.patterns.select import STRONG_TOUCHES, fixed_rule, rule_trend_strong
 from trademind.services.patterns.select import VERSION as SELECT_VERSION
@@ -1071,6 +1072,7 @@ def patterns_count(
     = "universe/nifty100.csv",
     length: Annotated[int, typer.Option(help="Swings per word")] = WORD_LENGTH,
     min_count: Annotated[int, typer.Option(help="Show words seen at least this often")] = 200,
+    timeframe: Annotated[str, typer.Option(help="day (D40) | 15minute: intraday trade, D44")] = "day",
     config_dir: ConfigDir = None,
 ) -> None:
     """Step 2 (T26): every pattern word on daily charts of index members, with the fixed measuring
@@ -1090,10 +1092,13 @@ def patterns_count(
         if st.kite_symbol:
             stints.setdefault(st.kite_symbol, []).append(st)
     for sym, ss in sorted(stints.items()):
-        d = store.read(sym, "day", date(2009, 1, 1), b)
-        if d.empty:
-            continue
-        for ev in symbol_events(d, sym, cfg, length):
+        if timeframe == "15minute":
+            d = bars_15(store.read(sym, cfg.settings.session.base_interval, date(2016, 1, 1), b), cfg)
+            found = symbol_events_15(d, sym, cfg, length) if len(d) else []
+        else:
+            d = store.read(sym, "day", date(2009, 1, 1), b)
+            found = symbol_events(d, sym, cfg, length) if len(d) else []
+        for ev in found:
             if a <= ev["confirmed"] <= b and any(st.covers(ev["confirmed"]) for st in ss):
                 rows.append(ev)
     ev = pd.DataFrame(rows)
@@ -1102,7 +1107,8 @@ def patterns_count(
         raise typer.Exit(1)
     out_dir = runtime_paths().data_dir / "patterns"
     out_dir.mkdir(parents=True, exist_ok=True)
-    ev.to_parquet(out_dir / f"words_{length}.parquet", index=False)
+    suffix = "" if timeframe == "day" else f"_{timeframe}"
+    ev.to_parquet(out_dir / f"words_{length}{suffix}.parquet", index=False)
     summ = word_summary(ev)
     top = summ[summ["n"] >= min_count]
     base = ev.groupby("side")["net_r"].agg(["count", "mean"])
@@ -1124,7 +1130,7 @@ def patterns_count(
             "(HH/LH/HL/LL and size: 1 small, 2 medium, 3 large, in ATR). Measured by one fixed trade: next "
             "open, stop at the last swing, 2R target, 20 days, delivery costs. Descriptive only: nothing "
             "here is picked yet.")
-    path = runtime_paths().data_dir / "charts" / f"words_{length}.html"
+    path = runtime_paths().data_dir / "charts" / f"words_{length}{suffix}.html"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page("Pattern words (T26 step 2)", [table], note), encoding="utf-8")
     typer.echo(f"\nwrote {path.resolve()}")
@@ -1157,12 +1163,15 @@ def patterns_walkforward(
                                          "was at a support or resistance level (step 5, D42) | "
                                          "trend_strong: every long turn with the Nifty above its 200-day "
                                          "average, at a level with 3+ touches (step 6, D43)")] = "none",
+    timeframe: Annotated[str, typer.Option(help="day | 15minute (both sides, test years from 2019, D44)")]
+    = "day",
     config_dir: ConfigDir = None,
 ) -> None:
     """Step 3 (T26, D41): pick words on past years only, take them in the next year, judge all test
     years together. Records the procedure as one hypothesis in the research ledger."""
     cfg = load_config(config_dir)
-    path = runtime_paths().data_dir / "patterns" / f"words_{length}.parquet"
+    suffix = "" if timeframe == "day" else f"_{timeframe}"
+    path = runtime_paths().data_dir / "patterns" / f"words_{length}{suffix}.parquet"
     if not path.exists():
         typer.echo("error: run `trademind patterns count` first", err=True)
         raise typer.Exit(2)
@@ -1173,7 +1182,10 @@ def patterns_walkforward(
             occ = occ.assign(market_up=_market_above_sma(cfg, occ["confirmed"], 200))
             wf = fixed_rule(occ, cfg.settings.validation.holdout_start, rule_trend_strong(occ))
         else:
-            wf = walk_forward_words(occ, cfg.settings.validation.holdout_start, context)
+            intraday = timeframe != "day"
+            wf = walk_forward_words(occ, cfg.settings.validation.holdout_start, context,
+                                    sides=("LONG", "SHORT") if intraday else ("LONG",),
+                                    first_test_year=2019 if intraday else 2016)
     except (TrademindError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
@@ -1181,20 +1193,22 @@ def patterns_walkforward(
                      "rule": asdict(WordRule())}
     if context != "none":  # step 3's hypothesis key stays as it was recorded
         word_settings["context"] = context
+    if timeframe != "day":
+        word_settings |= {"timeframe": timeframe, "sides": ["LONG", "SHORT"], "first_test_year": 2019}
     if context == "trend_strong":
         word_settings |= {"strong_touches": STRONG_TOUCHES, "market_sma": 200}
     ledger = ResearchLedger(ledger_dir(cfg))
     first, last = pd.to_datetime(occ["confirmed"]).min().date(), pd.to_datetime(occ["confirmed"]).max().date()
     sh = select_settings_hash(word_settings)
     hyp_id = "pattern_words" if context == "none" else f"pattern_words+{context}"
-    ledger.record_hypothesis(Hypothesis(hyp_id, SELECT_VERSION, "day", sh, u.id),
+    ledger.record_hypothesis(Hypothesis(hyp_id, SELECT_VERSION, timeframe, sh, u.id),
                              run_id=f"t26-{sh}", period_start=first, period_end=last, source="parquet")
     k = ledger.distinct_hypotheses()
     g = select_gate(wf, k, cfg.settings.validation)
-    typer.echo(f"Walk-forward ({context}) over {len(wf.years)} test years, long side, {len(occ)} occurrences "
+    typer.echo(f"Walk-forward ({timeframe}, {context}): {len(wf.years)} test years, {len(occ)} occurrences "
                f"({first}..{last}), Bonferroni k={k}\n")
     typer.echo(select_report(wf, g))
-    out = runtime_paths().data_dir / "patterns" / f"walkforward_{length}_{context}.parquet"
+    out = runtime_paths().data_dir / "patterns" / f"walkforward_{length}_{context}{suffix}.parquet"
     wf.kept.to_parquet(out, index=False)
     typer.echo(f"\nkept trades written to {out.resolve()}")
 
