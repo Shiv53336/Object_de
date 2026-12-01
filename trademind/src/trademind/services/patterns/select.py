@@ -83,7 +83,7 @@ class WalkForward:
     kept: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
-CONTEXTS = ("none", "level", "trend_strong", "votes")
+CONTEXTS = ("none", "level", "trend_strong", "votes", "oi_buildup", "pcr_mood")
 STRONG_TOUCHES = 2  # earlier turns at the level, so 3+ touches with this one (D43)
 
 
