@@ -57,12 +57,13 @@ from trademind.services.market_data.synthetic import SyntheticSource
 from trademind.services.notify.telegram import TOKEN_RE, Notifier
 from trademind.services.ops import preflight as pf
 from trademind.services.patterns.chart import chart_svg, page
+from trademind.services.patterns.levels import levels_at
 from trademind.services.patterns.select import VERSION as SELECT_VERSION
 from trademind.services.patterns.select import format_report as select_report
 from trademind.services.patterns.select import gate as select_gate
 from trademind.services.patterns.select import settings_hash as select_settings_hash
 from trademind.services.patterns.select import walk_forward as walk_forward_words
-from trademind.services.patterns.swings import ATR_MULT, find_swings
+from trademind.services.patterns.swings import ATR_MULT, atr, find_swings
 from trademind.services.patterns.words import LENGTH as WORD_LENGTH
 from trademind.services.patterns.words import SIZE_CUTS, symbol_events, word_summary, word_svg
 from trademind.services.patterns.words import Rule as WordRule
@@ -1027,6 +1028,8 @@ def patterns_chart(
     atr_mult: Annotated[float, typer.Option(help="A swing needs a reversal of this many ATRs")] = ATR_MULT,
     out: Annotated[Path | None, typer.Option(help="HTML file to write (default data/charts/swings.html)")]
     = None,
+    lines: Annotated[bool, typer.Option(help="Draw the support and resistance levels known at the last day")]
+    = True,
 ) -> None:
     """Daily candlestick charts with the swing points the harness finds, for checking by eye."""
     store = ParquetStore(runtime_paths().bars_dir)
@@ -1039,18 +1042,22 @@ def patterns_chart(
             continue
         h, lo, c = (df[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
         first = int((df["ts"].dt.tz_convert(IST).dt.date < a).sum())
-        piv = [replace(p, i=p.i - first, confirmed=p.confirmed - first)
-               for p in find_swings(h, lo, c, atr_mult) if p.i >= first]
+        all_piv = find_swings(h, lo, c, atr_mult)
+        piv = [replace(p, i=p.i - first, confirmed=p.confirmed - first) for p in all_piv if p.i >= first]
+        lv = [replace(x, touches=tuple(k - first for k in x.touches))
+              for x in levels_at(all_piv, atr(h, lo, c), len(df) - 1)] if lines else []
         charts.append(chart_svg(df.iloc[first:].reset_index(drop=True), piv,
-                                f"{sym}  {a}..{b}  ({len(piv)} swings, reversal >= {atr_mult:g} x ATR14)"))
+                                f"{sym}  {a}..{b}  ({len(piv)} swings, {len(lv)} levels at the end)", lv))
     if not charts:
         raise typer.Exit(1)
     path = out or runtime_paths().data_dir / "charts" / "swings.html"
     path.parent.mkdir(parents=True, exist_ok=True)
     note = ("Red dots: swing highs (HH higher high, LH lower high). Green dots: swing lows (HL higher low, "
-            "LL lower low). Blue line: the zigzag through them. Each swing is confirmed only after price "
-            "has reversed by the threshold, so the harness never uses a turn before it was visible.")
-    path.write_text(page("Swing points (T26 step 1)", charts, note), encoding="utf-8")
+            "LL lower low). Blue line: the zigzag through them. Dashed lines: support and resistance levels "
+            "known at the last day (grey: 2 touches, gold: 3 or more), drawn from swing points of the last "
+            "250 sessions within half an ATR of each other. Each swing is confirmed only after price has "
+            "reversed by the threshold, so the harness never uses a turn before it was visible.")
+    path.write_text(page("Swing points and levels (T26)", charts, note), encoding="utf-8")
     typer.echo(f"wrote {path.resolve()}")
 
 

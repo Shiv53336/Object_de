@@ -245,3 +245,54 @@ def test_pick_words_rules() -> None:
     occ = occurrences(True)
     assert sel.pick_words(occ[occ["side"] == "LONG"]) == ["GOOD"]
     assert sel.pick_words(occ.iloc[:50]) == []                   # too few occurrences per word
+
+
+# ---- step 4: support and resistance levels -------------------------------------------------
+
+from trademind.services.patterns.levels import levels_at, touches_at  # noqa: E402
+
+
+def _p(kind, i, price, conf=None):
+    return Pivot(kind, i, price, i + 3 if conf is None else conf)
+
+
+def test_levels_cluster_touches_within_half_atr() -> None:
+    piv = [_p("L", 10, 100.0), _p("H", 20, 110.0), _p("L", 30, 100.4), _p("H", 40, 109.8),
+           _p("L", 50, 104.0), _p("H", 60, 110.3), _p("L", 70, 99.7)]
+    a = np.full(100, 1.0)                                      # tolerance 0.5
+    lv = levels_at(piv, a, 99)
+    assert [(round(x.price, 2), x.strength, x.highs, x.lows) for x in lv] == [
+        (100.03, 3, 0, 3), (110.03, 3, 3, 0)]
+    assert lv[0].touches == (10, 30, 70)                       # 104 is alone: no level
+
+
+def test_levels_use_only_confirmed_pivots_in_lookback() -> None:
+    piv = [_p("L", 10, 100.0), _p("L", 30, 100.2, conf=60), _p("L", 400, 100.1)]
+    a = np.full(500, 1.0)
+    assert levels_at(piv, a, 50) == []                          # the second touch is not confirmed yet
+    assert levels_at(piv, a, 60)[0].strength == 2
+    assert levels_at(piv, a, 403) == []                         # the old touches are out of the lookback
+
+
+def test_role_reversal_counts_highs_and_lows_together() -> None:
+    piv = [_p("H", 10, 120.0), _p("L", 30, 120.3)]
+    (lv,) = levels_at(piv, np.full(50, 1.0), 49)
+    assert (lv.highs, lv.lows) == (1, 1)
+
+
+def test_touches_at_counts_only_earlier_visible_turns() -> None:
+    p_new = _p("L", 80, 100.1, conf=85)
+    piv = [_p("L", 10, 100.0), _p("H", 40, 100.3), _p("L", 60, 103.0), _p("L", 82, 100.0, conf=90), p_new]
+    a = np.full(100, 1.0)
+    assert touches_at(p_new, piv, a, 85) == 2                   # 10 and 40; 82 isn't confirmed or earlier
+
+
+def test_levels_ignore_later_bars() -> None:
+    rng = np.random.default_rng(9)
+    c = 100 + np.cumsum(rng.normal(0, 1.5, 700))
+    h, lo = c + rng.uniform(0.2, 1.5, 700), c - rng.uniform(0.2, 1.5, 700)
+    for i in (300, 520):
+        full = find_swings(h, lo, c)
+        cut = find_swings(h[: i + 1], lo[: i + 1], c[: i + 1])
+        a_cut = atr(h[: i + 1], lo[: i + 1], c[: i + 1])
+        assert levels_at(full, atr(h, lo, c), i) == levels_at(cut, a_cut, i)
