@@ -11,6 +11,11 @@ import pytest
 from typer.testing import CliRunner
 
 from trademind.cli import app
+from trademind.services.fo.options import (
+    OptionBacktestConfig,
+    format_options_report,
+    run_options_backtest,
+)
 from trademind.services.learning.pairs import (
     PairConfig,
     align_pair_bars,
@@ -406,3 +411,75 @@ def test_eod_scanner_detects_swing_setup_and_formats_report() -> None:
     res_scan = CliRunner().invoke(app, ["scan", "--help"])
     assert res_scan.exit_code == 0
     assert "Varsity swing strategies" in res_scan.stdout
+
+
+def test_varsity_options_buying_and_debit_spread_on_synthetic_chain() -> None:
+    # Underlying rally -> pullback flipping Supertrend bearish -> crisp bullish flip -> sustained rally
+    closes = [20_000.0 + 30.0 * i for i in range(60)]
+    peak = closes[-1]
+    pullback = [peak - 90.0 * k for k in range(1, 7)]
+    flip_and_rally = [pullback[-1] + 550.0 + 80.0 * k for k in range(6)]
+    all_c = closes + pullback + flip_and_rally
+    opens = [c - 10.0 for c in all_c]
+    highs = [max(o, c) + 40.0 for o, c in zip(opens, all_c, strict=True)]
+    lows = [min(o, c) - 40.0 for o, c in zip(opens, all_c, strict=True)]
+    bars = _make_bars(all_c, opens, highs, lows, start=date(2024, 1, 1))
+    days = [t.date() for t in bars["ts"]]
+    exp = days[-1] + timedelta(days=14)
+
+    # Synthetic option quotes tracking intrinsic + decreasing time value as underlying rallies
+    opt_rows = []
+    for i, d in enumerate(days):
+        spot = all_c[i]
+        for k in (21_200.0, 21_500.0, 21_800.0, 22_100.0):
+            for opt_type in ("CE", "PE"):
+                intrinsic = max(0.0, spot - k) if opt_type == "CE" else max(0.0, k - spot)
+                px = intrinsic + 120.0 * max(0.2, 1.0 - i / 120.0)
+                opt_rows.append({
+                    "date": d.isoformat(),
+                    "symbol": "NIFTY",
+                    "expiry": exp.isoformat(),
+                    "strike": k,
+                    "opt": opt_type,
+                    "open": px,
+                    "high": px + 10.0,
+                    "low": max(0.05, px - 10.0),
+                    "close": px + 5.0,
+                    "volume": 50_000.0,
+                    "oi": 100_000.0,
+                    "fut_close": spot,
+                })
+    opts_df = pd.DataFrame(opt_rows)
+    cfg = load_config(Path("config"))
+    src = _MemDailySource({"NIFTY 50": bars})
+
+    for strat_name in ("long_option_trend", "debit_spread_trend"):
+        trades = run_options_backtest(
+            cfg,
+            src,
+            opts_df,
+            days[45],
+            days[-1],
+            data_split="research",
+            opt_cfg=OptionBacktestConfig(strategy=strat_name, min_dte=5, max_dte=40),
+            symbols=("NIFTY",),
+        )
+        assert len(trades) >= 1
+        assert trades[0].net_pnl > 0.0
+        assert trades[0].costs > 0.0
+        assert strat_name in format_options_report(trades, label=strat_name)
+
+    with pytest.raises(HoldoutAccessError):
+        run_options_backtest(
+            cfg,
+            src,
+            opts_df,
+            date(2026, 4, 15),
+            cfg.settings.validation.holdout_start,
+            data_split="research",
+            symbols=("NIFTY",),
+        )
+
+    res_opt = CliRunner().invoke(app, ["options", "varsity", "--help"])
+    assert res_opt.exit_code == 0
+    assert "Varsity Module 5 & 6" in res_opt.stdout
