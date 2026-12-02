@@ -84,10 +84,10 @@ swing:                           # daily-bar swing engine (T18, PLAN 5.2a, D35)
   universe: universe/nifty100.csv  # Nifty 100 membership universe (T21)
   warmup_days: 500               # calendar days before the start date (about 340 sessions)
   regime_symbol: "NIFTY 50"
-  risk:                          # PLAN 6, swing block. PLACEHOLDERS until the owner sets real capital
+  risk:                          # PLAN 6, swing block: calibrated for Rs 1,00,000 account (4 x Rs 25k, 1% risk)
     risk_per_trade_inr: 1000
-    max_notional_inr: 500000
+    max_notional_inr: 25000
     max_trades_per_day: 3        # new entries per session
-    max_open_positions: 5        # across the whole swing portfolio
+    max_open_positions: 4        # across the whole swing portfolio (4 x 25k = 1L)
     max_consecutive_losses: 0    # off for swing
     daily_loss_limit_r: null     # off for swing
