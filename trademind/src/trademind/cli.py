@@ -526,12 +526,20 @@ def login(
 
 
 @app.command()
-def api(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Serve the read-only API."""
+def api(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open dashboard in browser")] = False,
+) -> None:
+    """Serve the read-only live & historical trading dashboard API."""
     import uvicorn
 
     from trademind.api.main import create_app
 
+    url = f"http://{host}:{port}/dashboard"
+    typer.echo(f"TRADEMIND dashboard: {url}")
+    if open_browser:
+        webbrowser.open(url)
     uvicorn.run(create_app(), host=host, port=port)
 
 
@@ -652,7 +660,8 @@ def paper_run(
         runner = LivePaperRunner(cfg, store, journal, build_instances(cfg.strategies), today,
                                  notifier=notifier, instruments=instruments, grace_seconds=grace,
                                  live_store=ParquetStore(paths.live_bars_dir),
-                                 fetch_minutes=fetch_minutes)
+                                 fetch_minutes=fetch_minutes,
+                                 state_path=paths.data_dir / "live_state.json")
     except TrademindError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
