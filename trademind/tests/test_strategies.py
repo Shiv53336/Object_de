@@ -27,7 +27,8 @@ def test_registry_builds_enabled_instances(cfg: AppConfig) -> None:
     assert {"orb_momentum", "sweep_reversal", "failed_orb_fade", "overextension_fade",
             "intraday_contraction", "first_half_hour_momentum"} <= impl
     ids = [s.instance_id for s in build_instances(cfg.strategies)]
-    assert ids == sorted(ids) and "orb_momentum@15minute" in ids and len(ids) == 11
+    assert ids == sorted(ids) and "orb_momentum@15minute" in ids and "orb_momentum@5minute" in ids
+    assert len(ids) == 2
 
 
 def test_registry_rejects_enabled_unknown_and_bad_filter() -> None:

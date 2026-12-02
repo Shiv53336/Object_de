@@ -24,7 +24,6 @@ from trademind.shared.enums import Segment
 OPTION_STRATEGIES = (
     "long_option_trend",
     "debit_spread_trend",
-    "long_straddle_squeeze",
 )
 
 UNDERLYING_BAR_SYMBOL = {

@@ -159,7 +159,7 @@ def test_registry_and_config_include_all_varsity_swing_strategies() -> None:
     assert {"swing_vcp", "swing_vcp_v2", "accum_dist_breakout", "supertrend_trend"} <= reg
     built = build_swing_instances(cfg.strategies.swing)
     ids = {s.id for s in built}
-    assert {"swing_vcp", "swing_vcp_v2", "accum_dist_breakout", "supertrend_trend"} <= ids
+    assert ids == {"accum_dist_breakout", "supertrend_trend"}
 
 
 # ---- accum_dist_breakout --------------------------------------------------------------------------
@@ -483,3 +483,53 @@ def test_varsity_options_buying_and_debit_spread_on_synthetic_chain() -> None:
     res_opt = CliRunner().invoke(app, ["options", "varsity", "--help"])
     assert res_opt.exit_code == 0
     assert "Varsity Module 5 & 6" in res_opt.stdout
+
+
+def test_supertrend_profit_lock_orb_stock_only_and_pairs_wf_filter() -> None:
+    from trademind.services.learning.pairs import PairTrade, _filter_walkforward_trades
+    from trademind.services.strategy_engine.equity.orb_momentum import OrbMomentum
+
+    assert SupertrendTrend.version == "2" and SupertrendTrend.block_bear_regime is True
+    assert OrbMomentum("5minute", {"allow_indices": False}).params.allow_indices is False
+
+    # Profit lock test: steady uptrend past +3R then a sharp pullback > 1.5*ATR14 triggers ExitReason.RULE
+    closes = [100.0 + 0.6 * i for i in range(255)]
+    peak = closes[-1]
+    pullback = [peak - 1.8 * k for k in range(1, 10)]
+    rebound = pullback[-1] + 10.5
+    rally = [rebound + 5.0 * k for k in range(1, 8)]
+    sharp_dip = [rally[-1] - 16.0]  # reversal > 1.5*ATR14 triggers profit lock
+    df = _make_bars(
+        closes + pullback + [rebound] + rally + sharp_dip,
+        volumes=[100_000.0] * 264 + [180_000.0] + [120_000.0] * 8,
+    )
+    hist = DailyHistory("LOCK", df)
+    strat = SupertrendTrend()
+    flip_idx = len(closes) + len(pullback)
+    for t in range(flip_idx + 1):
+        strat.on_close(hist.view(t))
+    strat._pending_stop["LOCK"] = float(df["close"].iloc[flip_idx]) - 5.0
+    assert strat.exit_mark(hist.view(flip_idx + 1), 1) is None
+    for held, idx in enumerate(range(flip_idx + 2, len(df) - 1), start=2):
+        strat.exit_mark(hist.view(idx), held)
+    assert strat.exit_mark(hist.view(len(df) - 1), len(rally) + 2) == ExitReason.RULE
+
+    # Walk-forward pair filter keeps winning pair and blocks chronic loser after min_history=3
+    def _pt(pair: str, d: date, pnl: float) -> PairTrade:
+        return PairTrade(pair, "S", "A", "B", "LONG_SPREAD", d, d + timedelta(days=1), 1,
+                         -2.2, 0.0, 0.7, 1.0, 10, 10, 100.0, 101.0, 100.0, 100.0,
+                         "MEAN_REVERT", pnl, 10.0, pnl, pnl / 500.0)
+
+    sample = [
+        _pt("LOSER/PAIR", date(2024, 1, 2), -1000.0),
+        _pt("LOSER/PAIR", date(2024, 1, 10), -1000.0),
+        _pt("LOSER/PAIR", date(2024, 1, 20), -1000.0),
+        _pt("LOSER/PAIR", date(2024, 2, 1), +500.0),  # blocked by prior 3 losses
+        _pt("WINNER/PAIR", date(2024, 1, 2), +1000.0),
+        _pt("WINNER/PAIR", date(2024, 1, 10), +1000.0),
+        _pt("WINNER/PAIR", date(2024, 1, 20), +1000.0),
+        _pt("WINNER/PAIR", date(2024, 2, 1), +500.0),  # kept
+    ]
+    kept = _filter_walkforward_trades(sample, min_history=3, window=6)
+    assert [t.pair for t in kept].count("LOSER/PAIR") == 3
+    assert [t.pair for t in kept].count("WINNER/PAIR") == 4

@@ -54,6 +54,8 @@ class PairConfig:
     max_ar1_phi: float = 0.95
     max_hold_days: int = 20
     min_sigma_pct: float = 0.004  # 1-sigma spread must be >= 0.4% of stock A so 2-sigma exceeds friction
+    wf_min_history: int = 3       # causal pair gate: after N prior trades require positive trailing PnL
+    wf_window: int = 6            # trailing closed trades checked for walk-forward pair eligibility
     capital_per_leg: float = 100_000.0
     segment: Segment = Segment.FUT
 
@@ -439,6 +441,24 @@ def simulate_pair(
     return trades
 
 
+def _filter_walkforward_trades(
+    trades: list[PairTrade],
+    min_history: int,
+    window: int,
+) -> list[PairTrade]:
+    """Keep trades only when a pair's causal prior closed trades (before entry_date) are net positive."""
+    if min_history <= 0 or window <= 0:
+        return trades
+    by_pair: dict[str, list[PairTrade]] = {}
+    kept: list[PairTrade] = []
+    for tr in sorted(trades, key=lambda x: (x.entry_date, x.exit_date, x.pair)):
+        prior = [x for x in by_pair.get(tr.pair, []) if x.exit_date < tr.entry_date]
+        if len(prior) < min_history or sum(x.net_pnl for x in prior[-window:]) > 0.0:
+            kept.append(tr)
+        by_pair.setdefault(tr.pair, []).append(tr)
+    return kept
+
+
 def run_pairs_backtest(
     app_cfg: AppConfig,
     source: DataSource,
@@ -467,7 +487,7 @@ def run_pairs_backtest(
             simulate_pair(sym_a, sym_b, sector, aligned, start, end, app_cfg.costs, p)
         )
     all_trades.sort(key=lambda tr: (tr.entry_date, tr.exit_date, tr.pair))
-    return all_trades
+    return _filter_walkforward_trades(all_trades, p.wf_min_history, p.wf_window)
 
 
 def summarize_pairs(trades: list[PairTrade]) -> dict:

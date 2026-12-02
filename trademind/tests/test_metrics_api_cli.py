@@ -97,7 +97,7 @@ def test_endpoints_need_token(client: TestClient, tmp_path) -> None:
 def test_cli_backtest_report_and_api_roundtrip(tmp_path) -> None:
     runner = CliRunner()
     r = runner.invoke(app, ["backtest", "--start", "2025-09-01", "--end", "2025-09-03",
-                            "--instances", "orb_momentum@5minute,sweep_reversal@5minute"])
+                            "--instances", "orb_momentum@5minute,orb_momentum@15minute"])
     assert r.exit_code == 0, r.output
     run_id = re.search(r"run_id: (\w+)", r.output).group(1)
     assert "| instance_id |" in r.output
