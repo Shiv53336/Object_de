@@ -16,3 +16,6 @@ instances:
 # Swing instances run on daily bars only (T18). Parameters: STRATEGIES D.1.
 swing:
   - {id: swing_vcp, enabled: true}
+  - {id: swing_vcp_v2, enabled: true}
+  - {id: accum_dist_breakout, enabled: true}
+  - {id: supertrend_trend, enabled: true}

@@ -70,7 +70,7 @@ def summary(df: pd.DataFrame) -> str:
     keys = ["detector", "timeframe", "year"]
     for (det, tf, yr), g in d.groupby(keys, sort=True):
         lab = g[g["labelled"]]
-        win = f"{lab['win'].astype(bool).mean():.1%}" if len(lab) else "-"
+        win = f"{(lab['net_r'] > 0).mean():.1%}" if len(lab) else "-"
         gr = f"{lab['gross_r'].mean():+.3f}" if len(lab) else "-"
         nr = f"{lab['net_r'].mean():+.3f}" if len(lab) else "-"
         lines.append(f"| {det} | {tf} | {yr} | {len(g)} | {len(lab) / len(g):.0%} | {win} | {gr} | {nr} |")
@@ -80,7 +80,7 @@ def summary(df: pd.DataFrame) -> str:
         lab = g[g["labelled"]]
         if not len(lab):
             continue
-        win, gr = lab["win"].astype(bool).mean(), lab["gross_r"].mean()
+        win, gr = (lab["net_r"] > 0).mean(), lab["gross_r"].mean()
         cr, nr = lab["cost_r"].mean(), lab["net_r"].mean()
         lines.append(f"| {det} | {tf} | {len(g)} | {win:.1%} | {gr:+.3f} | {cr:.3f} | {nr:+.3f} |")
     rej = d.loc[~d["labelled"], "reject_reason"].fillna("not filled").value_counts().head(5)

@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+import numpy as np
 import pandas as pd
 
 from trademind.services.backtesting.dataset import SymbolData, prepare_symbol
@@ -85,7 +86,7 @@ def labels(t: Trade) -> dict:
         "mfe_r": t.mfe_r,
         "mae_r": t.mae_r,
         "minutes_held": (t.exit_ts - t.entry_ts) / pd.Timedelta(minutes=1),
-        "win": t.r_multiple > 0,
+        "win": bool(t.r_multiple > 0),
     }
 
 
@@ -217,7 +218,7 @@ def _table(rows: list[dict]) -> pd.DataFrame:
     for c in df.columns:
         if df[c].dtype == object:
             vals = df[c].dropna()
-            if len(vals) and vals.map(lambda v: isinstance(v, bool)).all():
+            if len(vals) and vals.map(lambda v: isinstance(v, (bool, np.bool_))).all():
                 df[c] = df[c].astype("boolean")
             elif len(vals) and vals.map(lambda v: isinstance(v, (int, float))).all():
                 df[c] = pd.to_numeric(df[c], errors="coerce")

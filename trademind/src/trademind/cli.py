@@ -60,7 +60,14 @@ from trademind.services.fo.signals import (
 )
 from trademind.services.instrument_registry.registry import build_instruments
 from trademind.services.learning import arena
-from trademind.services.learning.diagnose import diagnose, fmt, propose
+from trademind.services.learning.diagnose import diagnose, fmt, from_journal_trades, propose
+from trademind.services.learning.discover import (
+    exit_profile,
+    format_discovery,
+    walk_forward_linear,
+    walk_forward_rules,
+)
+from trademind.services.learning.entry_audit import audit_daily_entries, audit_intraday_entries
 from trademind.services.learning.ledger import (
     REAL_SOURCES,
     Hypothesis,
@@ -70,6 +77,12 @@ from trademind.services.learning.ledger import (
     ledger_dir,
 )
 from trademind.services.learning.metrics import max_drawdown, scoreboard, to_markdown
+from trademind.services.learning.pairs import (
+    DEFAULT_SECTOR_PAIRS,
+    PairConfig,
+    format_pairs_report,
+    run_pairs_backtest,
+)
 from trademind.services.learning.validation import (
     bootstrap_lower_bound,
     format_report,
@@ -122,6 +135,7 @@ from trademind.services.strategy_engine.swing import build_swing_instances
 from trademind.services.strategy_engine.swing.base import available_swing
 from trademind.services.swing.data import crosscheck, validate_daily
 from trademind.services.swing.runner import run_swing_backtest
+from trademind.services.swing.scanner import format_scan_report, scan_daily_opportunities
 from trademind.services.swing.universe import load_universe, load_universe_named, size_problems
 from trademind.shared.clock import IST, at
 from trademind.shared.config import AppConfig, config_hash, load_config, runtime_paths
@@ -270,6 +284,30 @@ def strategies() -> None:
         typer.echo(f"  {sc.instance_id:40s} {state}{mark}")
 
 
+def _uncap_trade_limits(cfg: AppConfig) -> AppConfig:
+    """Lift daily trade/open/streak caps in memory for unconstrained strategy testing."""
+    r = cfg.settings.risk.model_copy(
+        update={
+            "max_trades_per_day": 10_000,
+            "max_open_positions": 10_000,
+            "max_consecutive_losses": 10_000,
+            "daily_loss_limit_r": -10_000.0,
+        }
+    )
+    sw = cfg.settings.swing
+    if sw is not None:
+        sw_risk = sw.risk.model_copy(
+            update={
+                "max_trades_per_day": 10_000,
+                "max_open_positions": 10_000,
+                "max_consecutive_losses": 0,
+                "daily_loss_limit_r": None,
+            }
+        )
+        sw = sw.model_copy(update={"risk": sw_risk})
+    return replace(cfg, settings=cfg.settings.model_copy(update={"risk": r, "swing": sw}))
+
+
 @app.command()
 def backtest(
     start: Annotated[str, typer.Option(help="First session, YYYY-MM-DD")],
@@ -280,6 +318,9 @@ def backtest(
     instances: Annotated[str | None, typer.Option(help="Comma list, e.g. orb_momentum@5minute")] = None,
     by: Annotated[str | None, typer.Option(help="Break down by a context tag, or year | quarter")] = None,
     split: Annotated[str, typer.Option(help="research (before the holdout) | forward (after)")] = "research",
+    no_trade_cap: Annotated[
+        bool, typer.Option(help="Lift max trades/open/loss-limit caps for testing")
+    ] = False,
     config_dir: ConfigDir = None,
 ) -> None:
     """Run a backtest and print the scoreboard. Holdout data is reachable only through `validate`."""
@@ -287,6 +328,8 @@ def backtest(
         typer.echo("error: --split must be research or forward", err=True)
         raise typer.Exit(2)
     cfg = load_config(config_dir)
+    if no_trade_cap:
+        cfg = _uncap_trade_limits(cfg)
     only = {x.strip() for x in instances.split(",")} if instances else None
     journal = Journal(runtime_paths().database_url)
 
@@ -577,10 +620,15 @@ def data_instruments(
 @paper_app.command("run")
 def paper_run(
     grace: Annotated[float, typer.Option(help="Seconds to wait after each minute before processing")] = 5.0,
+    no_trade_cap: Annotated[
+        bool, typer.Option(help="Lift max trades/open/loss-limit caps for testing")
+    ] = False,
     config_dir: ConfigDir = None,
 ) -> None:
     """Live paper trading for today, from Kite ticks. Simulated fills only; no orders are sent."""
     cfg = load_config(config_dir)
+    if no_trade_cap:
+        cfg = _uncap_trade_limits(cfg)
     s = cfg.settings
     today = _now().date()
     key, token, gateway, directory = _kite(today)
@@ -1835,6 +1883,30 @@ def _learn_sets(cfg: AppConfig) -> list[tuple[str, pd.DataFrame]]:
         p = p[(p["status"] == "closed") & (pd.to_datetime(p["confirmed"]).dt.date >= _date(D50_START))]
         if len(p):
             out.append(("forward paper: entry rule (D50)", p))
+    db_path = runtime_paths().data_dir / "journal.sqlite"
+    if db_path.exists():
+        try:
+            journal = Journal(runtime_paths().database_url)
+            runs = journal.read_runs(50)
+            seen_inst: set[str] = set()
+            for _, run in runs.iterrows():
+                if run.get("status") != "done" or run.get("source") == "synthetic":
+                    continue
+                if run.get("data_split") == "holdout":
+                    continue
+                trades = journal.read_trades(str(run["run_id"]))
+                if trades.empty:
+                    continue
+                for iid, grp in trades.groupby("instance_id", sort=True):
+                    tag = f"{run['data_split']}:{iid}"
+                    if tag in seen_inst:
+                        continue
+                    seen_inst.add(tag)
+                    norm = from_journal_trades(grp)
+                    if len(norm) >= 10:
+                        out.append((f"journal {run['data_split']}: {iid}", norm))
+        except Exception as exc:
+            log.warning("could not load journal sets for learn: %s", exc)
     return out
 
 
@@ -1963,6 +2035,10 @@ def closed_loop(
     universe: Annotated[str, typer.Option(help="Membership file under the config directory")]
     = "universe/nifty100.csv",
     download: Annotated[bool, typer.Option(help="Fetch the latest day candles from Kite first")] = True,
+    evolve: Annotated[bool, typer.Option(help="Evolve new child variants from top performers")] = True,
+    record_ledger: Annotated[
+        bool, typer.Option(help="Record all loop variants in the global ledger at birth")
+    ] = False,
     write: Annotated[bool, typer.Option(help="Also update the closed-loop part of docs/FINDINGS.md")] = False,
     config_dir: ConfigDir = None,
 ) -> None:
@@ -1992,7 +2068,7 @@ def closed_loop(
                 store.write(sym, "day", df)
     last_day = now.date() if now.time() >= dtime(16, 0) else now.date() - timedelta(days=1)
 
-    # 1. diagnose the baseline and turn the proposals into variants, frozen from tomorrow
+    # 1. diagnose the baseline and evolve frozen variants from tomorrow
     words = runtime_paths().data_dir / "patterns" / "words_4.parquet"
     if not words.exists():
         typer.echo("error: run `trademind patterns count` first", err=True)
@@ -2002,15 +2078,23 @@ def closed_loop(
     w = w.assign(market_up=_market_above_sma(cfg, w["confirmed"], 200))
     base = diagnose(w, "every daily long swing turn (2016+)")
     path = root / "variants.json"
+    trades_path = root / "trades.parquet"
+    prev_trades = pd.read_parquet(trades_path) if trades_path.exists() else pd.DataFrame()
     born = last_day + timedelta(days=1)
-    variants = arena.merge(arena.load_variants(path), arena.generate(base, born))
+    existing = arena.load_variants(path)
+    variants = (
+        arena.evolve(existing, prev_trades, base, born)
+        if evolve
+        else arena.merge(existing, arena.generate(base, born))
+    )
     arena.save_variants(path, variants)
     ledger = ResearchLedger(ledger_dir(cfg))
-    for var in variants:
-        if var.name != "control":
-            h = Hypothesis(f"loop_{var.name}", "1", "day", var.key(), u.id)
-            ledger.record_hypothesis(h, run_id=f"d53-{var.created}", source="kite",
-                                     period_start=date.fromisoformat(var.created), period_end=last_day)
+    if record_ledger:
+        for var in variants:
+            if var.name != "control":
+                h = Hypothesis(f"loop_{var.name}", "1", "day", var.key(), u.id)
+                ledger.record_hypothesis(h, run_id=f"d53-{var.created}", source="kite",
+                                         period_start=date.fromisoformat(var.created), period_end=last_day)
     k = ledger.distinct_hypotheses()
 
     # 2. the Nifty vs its 200-day average, for the market filters
@@ -2032,12 +2116,31 @@ def closed_loop(
         d = store.read(sym, "day", date(2009, 1, 1), last_day)
         if d.empty:
             continue
-        fwd += [r for r in arena.scan(d, sym, cfg, first, variants, market_up)
+        sc = d.set_index(d["ts"].dt.tz_convert(IST).dt.date)["close"].astype(float)
+        sc = sc[~sc.index.duplicated(keep="last")]
+        ssma = sc.rolling(200, min_periods=200).mean()
+        sup_map = (sc > ssma).where(ssma.notna())
+
+        def stock_up(day_val: date, smap: pd.Series = sup_map) -> bool | None:
+            x = smap.get(day_val)
+            return None if x is None or pd.isna(x) else bool(x)
+
+        fwd += [r for r in arena.scan(d, sym, cfg, first, variants, market_up, stock_up=stock_up)
                 if any(st.covers(r["confirmed"]) for st in ss)]
         d_old = d[d["ts"].dt.tz_convert(IST).dt.date <= RESEARCH_END]
-        past += [r for r in arena.scan(d_old, sym, cfg, date(2016, 1, 1), variants, market_up)
+        past += [r for r in arena.scan(d_old, sym, cfg, date(2016, 1, 1), variants, market_up,
+                                       stock_up=stock_up)
                  if any(st.covers(r["confirmed"]) for st in ss)]
     trades = arena.counted(pd.DataFrame(fwd), variants)
+    sb = arena.scoreboard(trades, variants, k, v.bootstrap_resamples, v.bootstrap_seed)
+    for row in sb.itertuples():
+        if row.status == "owner review":
+            var = next((x for x in variants if x.name == row.variant), None)
+            if var is not None:
+                h = Hypothesis(f"loop_{var.name}", "1", "day", var.key(), u.id)
+                ledger.record_hypothesis(h, run_id=f"d53-{var.created}", source="kite",
+                                         period_start=date.fromisoformat(var.created), period_end=last_day)
+    k = ledger.distinct_hypotheses()
     sb = arena.scoreboard(trades, variants, k, v.bootstrap_resamples, v.bootstrap_seed)
     pst = pd.DataFrame(past)
     pst = pst[pst["status"] == "closed"]
@@ -2078,6 +2181,201 @@ def closed_loop(
         _, tail = rest.split(ARENA_END, 1)
         fpath.write_text(f"{head}{ARENA_START}\n{body}\n{ARENA_END}{tail}", encoding="utf-8", newline="\n")
         typer.echo(f"\nupdated {fpath.resolve()}")
+
+
+@app.command("discover")
+def discover(
+    source: Annotated[str, typer.Option(help="events | patterns")] = "events",
+    detector: Annotated[str, typer.Option(help="Filter to one detector (events only) or 'all'")] = "all",
+    timeframe: Annotated[str, typer.Option(help="Filter to one timeframe (e.g. 5minute, 15minute) or 'all'")]
+    = "all",
+    side: Annotated[str, typer.Option(help="LONG | SHORT | all")] = "all",
+    method: Annotated[str, typer.Option(help="rules | linear | both")] = "both",
+    top_frac: Annotated[float, typer.Option(help="Top predicted fraction for linear model")] = 0.25,
+    min_train: Annotated[int, typer.Option(help="Minimum training rows for a rule")] = 100,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Walk-forward feature/rule discovery and MFE exit diagnostics (zero holdout leakage)."""
+    cfg = load_config(config_dir)
+    holdout_start = cfg.settings.validation.holdout_start
+    data_dir = runtime_paths().data_dir
+    if source == "events":
+        df = read_events(data_dir / "events")
+        if df.empty:
+            typer.echo("error: no events built yet; run `trademind events build` first", err=True)
+            raise typer.Exit(2)
+        if detector != "all":
+            df = df[df["detector"] == detector]
+        if timeframe != "all":
+            df = df[df["timeframe"] == timeframe]
+        embargo = 5
+    elif source == "patterns":
+        p = data_dir / "patterns" / "words_4.parquet"
+        if not p.exists():
+            typer.echo("error: run `trademind patterns count` first", err=True)
+            raise typer.Exit(2)
+        df = pd.read_parquet(p)
+        df = df.assign(market_up=_market_above_sma(cfg, df["confirmed"], 200))
+        embargo = 45
+    else:
+        raise typer.BadParameter("source must be 'events' or 'patterns'")
+    if side != "all":
+        df = df[df["side"] == side.upper()]
+    prof = exit_profile(df)
+    typer.echo(
+        f"Dataset ({source}, {len(df)} rows, {prof.get('n', 0)} labelled): "
+        f"win={prof.get('win_rate', float('nan')):.1%}, "
+        f"gross={prof.get('gross_r', float('nan')):+.3f}R, "
+        f"cost={prof.get('cost_r', float('nan')):.3f}R, "
+        f"net={prof.get('net_r', float('nan')):+.3f}R"
+    )
+    if "reach_1.0r" in prof:
+        typer.echo(
+            f"Excursions: reach +0.5R={prof['reach_0.5r']:.0%}, +1R={prof['reach_1.0r']:.0%}, "
+            f"+1.5R={prof['reach_1.5r']:.0%}, +2R={prof['reach_2.0r']:.0%} | "
+            f"trap={prof['trap_rate']:.0%}, giveback={prof['giveback_rate']:.0%}, "
+            f"be1_floor={prof['be1_floor_r']:+.3f}R"
+        )
+    if method in ("rules", "both"):
+        rep = walk_forward_rules(df, holdout_start, embargo_days=embargo, min_train=min_train)
+        typer.echo("\n" + format_discovery(rep))
+    if method in ("linear", "both"):
+        rep = walk_forward_linear(
+            df, holdout_start, embargo_days=embargo, min_train=max(min_train, 200), top_frac=top_frac
+        )
+        typer.echo("\n" + format_discovery(rep))
+
+
+@app.command("audit-entry")
+def audit_entry(
+    source: Annotated[str, typer.Option(help="journal | events | patterns")] = "journal",
+    run_id: Annotated[str | None, typer.Option(help="Journal run id (default: latest done run)")] = None,
+    side: Annotated[str, typer.Option(help="LONG | SHORT | all")] = "all",
+    group_by: Annotated[str | None, typer.Option(help="Group column (e.g. instance_id, detector, side)")]
+    = None,
+    barrier_bps: Annotated[float, typer.Option(help="Symmetric intraday barrier in bps")] = 50.0,
+    atr_mult: Annotated[float, typer.Option(help="Symmetric daily barrier in ATR14 multiples")] = 1.0,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Measure raw entry-point directional edge independent of target/stop rules."""
+    cfg = load_config(config_dir)
+    holdout_start = cfg.settings.validation.holdout_start
+    store = ParquetStore(runtime_paths().bars_dir)
+    data_dir = runtime_paths().data_dir
+    if source == "journal":
+        j = Journal(runtime_paths().database_url)
+        rid = run_id
+        if rid is None:
+            runs = j.read_runs(20)
+            ok = runs[(runs["status"] == "done") & (runs["source"] != "synthetic")]
+            if ok.empty:
+                typer.echo("error: no finished non-synthetic journal runs found", err=True)
+                raise typer.Exit(2)
+            rid = str(ok.iloc[0]["run_id"])
+        df = j.read_trades(rid)
+        if side != "all":
+            df = df[df["side"] == side.upper()]
+        out = audit_intraday_entries(
+            df, store, holdout_start, group_col=group_by or "instance_id", barrier_bps=barrier_bps
+        )
+    elif source == "events":
+        df = read_events(data_dir / "events")
+        if df.empty:
+            typer.echo("error: no events built yet; run `trademind events build` first", err=True)
+            raise typer.Exit(2)
+        if side != "all":
+            df = df[df["side"] == side.upper()]
+        out = audit_intraday_entries(
+            df, store, holdout_start, group_col=group_by or "detector", barrier_bps=barrier_bps
+        )
+    elif source == "patterns":
+        p = data_dir / "patterns" / "words_4.parquet"
+        if not p.exists():
+            typer.echo("error: run `trademind patterns count` first", err=True)
+            raise typer.Exit(2)
+        df = pd.read_parquet(p)
+        if side != "all":
+            df = df[df["side"] == side.upper()]
+        out = audit_daily_entries(
+            df, store, holdout_start, group_col=group_by or "side", atr_mult=atr_mult
+        )
+    else:
+        raise typer.BadParameter("source must be 'journal', 'events', or 'patterns'")
+    if out.empty:
+        typer.echo("no matching entries with stored bars")
+        return
+    typer.echo(out.round(3).to_string(index=False))
+
+
+@app.command("pairs")
+def pairs_backtest(
+    start: Annotated[str, typer.Option(help="Start date, YYYY-MM-DD")] = "2010-01-01",
+    end: Annotated[str, typer.Option(help="End date, YYYY-MM-DD (before holdout_start)")] = "2026-04-30",
+    source: Annotated[str, typer.Option(help="parquet | csv")] = "parquet",
+    csv_root: Annotated[Path | None, typer.Option(help="Folder of <SYMBOL>.csv when --source csv")] = None,
+    lookback: Annotated[int, typer.Option(help="Rolling OLS & Z-score window in trading days")] = 60,
+    z_entry: Annotated[float, typer.Option(help="Spread Z-score entry threshold")] = 2.2,
+    z_exit: Annotated[float, typer.Option(help="Spread Z-score mean-reversion exit")] = 0.0,
+    z_stop: Annotated[float, typer.Option(help="Spread Z-score stop threshold")] = 3.2,
+    min_corr: Annotated[float, typer.Option(help="Minimum trailing return correlation")] = 0.60,
+    max_ar1_phi: Annotated[float, typer.Option(help="Maximum lag-1 spread autocorrelation")] = 0.95,
+    max_hold_days: Annotated[int, typer.Option(help="Max holding sessions per pair trade")] = 20,
+    capital_per_leg: Annotated[float, typer.Option(help="Notional capital per leg in Rs.")] = 100_000.0,
+    segment: Annotated[Segment, typer.Option(help="FUT | EQ_INTRADAY | EQ_DELIVERY")] = Segment.FUT,
+    data_split: Annotated[str, typer.Option(help="research | holdout | forward")] = "research",
+    config_dir: ConfigDir = None,
+) -> None:
+    """Varsity Module 10 statistical pair trading backtest on daily NSE sector pairs."""
+    cfg = load_config(config_dir)
+    src = _day_source(source, csv_root)
+    pair_cfg = PairConfig(
+        lookback=lookback,
+        z_entry=z_entry,
+        z_exit=z_exit,
+        z_stop=z_stop,
+        min_corr=min_corr,
+        max_ar1_phi=max_ar1_phi,
+        max_hold_days=max_hold_days,
+        capital_per_leg=capital_per_leg,
+        segment=segment,
+    )
+    try:
+        trades = run_pairs_backtest(
+            cfg,
+            src,
+            _date(start),
+            _date(end),
+            data_split=data_split,
+            pairs=DEFAULT_SECTOR_PAIRS,
+            pair_cfg=pair_cfg,
+        )
+    except TrademindError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(format_pairs_report(trades))
+
+
+@app.command("scan")
+def scan_eod(
+    day: Annotated[str | None, typer.Option(help="Scan as of YYYY-MM-DD (default: today)")] = None,
+    universe: Annotated[str | None, typer.Option(help="Optional membership file under config/")] = (
+        "universe/nifty100.csv"
+    ),
+    source: Annotated[str, typer.Option(help="parquet | csv | kite")] = "parquet",
+    csv_root: Annotated[Path | None, typer.Option(help="Folder of <SYMBOL>.csv when --source csv")] = None,
+    config_dir: ConfigDir = None,
+) -> None:
+    """Scan latest daily close across Varsity swing strategies and sector pairs."""
+    cfg = load_config(config_dir)
+    target_day = _date(day) if day else _now().date()
+    uni = universe if (universe is None or (Path(cfg.config_dir) / universe).exists()) else None
+    rep = scan_daily_opportunities(
+        cfg,
+        _day_source(source, csv_root),
+        target_day,
+        universe_name=uni,
+    )
+    typer.echo(format_scan_report(rep))
 
 
 if __name__ == "__main__":
