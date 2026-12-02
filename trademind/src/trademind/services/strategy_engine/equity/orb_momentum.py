@@ -29,6 +29,7 @@ class OrbMomentumParams(StrategyParams):
     max_risk_pct: float = 1.0
     target_r: float = 2.0
     require_market_agree: bool = True
+    allow_indices: bool = True
     stop_buffer_atr: float = 0.0
 
 
@@ -42,6 +43,8 @@ class OrbMomentum(Strategy):
     def on_bar(self, view: BarView) -> list[Signal]:
         p: OrbMomentumParams = self.params  # type: ignore[assignment]
         if self.emitted(view.symbol):
+            return []
+        if not p.allow_indices and view.instrument.kind == "index":
             return []
         orng = view.opening_range(p.or_minutes)
         if orng is None:

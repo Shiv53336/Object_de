@@ -169,7 +169,7 @@ class SwingSimulator:
                 if i is None:
                     continue
                 sig = strat.on_close(h.view(i))
-                if sig is not None:
+                if sig is not None and not (strat.block_bear_regime and regime == "BEAR"):
                     signals.append(sig)
         signals.sort(key=lambda s: (s.instance_id, s.symbol))
         for sig in signals:

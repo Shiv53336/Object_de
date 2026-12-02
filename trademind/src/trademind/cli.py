@@ -2388,7 +2388,7 @@ def scan_eod(
 def options_varsity(
     strategy: Annotated[
         str,
-        typer.Option(help="all | debit_spread_trend | long_option_trend | long_straddle_squeeze"),
+        typer.Option(help="all | debit_spread_trend | long_option_trend"),
     ] = "all",
     start: Annotated[str, typer.Option(help="Start date, YYYY-MM-DD")] = "2016-01-01",
     end: Annotated[str, typer.Option(help="End date, YYYY-MM-DD (before holdout_start)")] = "2026-04-30",

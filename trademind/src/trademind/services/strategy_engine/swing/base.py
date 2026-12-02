@@ -37,6 +37,7 @@ class SwingStrategy(ABC):
     version: ClassVar[str]
     Params: ClassVar[type[StrategyParams]] = StrategyParams
     timeframe = "day"
+    block_bear_regime: ClassVar[bool] = False
 
     def __init__(self, params: dict | None = None) -> None:
         self.params = self.Params.model_validate(params or {})

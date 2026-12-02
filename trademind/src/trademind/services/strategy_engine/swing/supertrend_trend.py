@@ -19,7 +19,8 @@ def _finite(*xs: float) -> bool:
 @register_swing
 class SupertrendTrend(SwingStrategy):
     id = "supertrend_trend"
-    version = "1"
+    version = "2"
+    block_bear_regime = True
 
     class Params(StrategyParams):
         ema_fast: int = 20
@@ -30,6 +31,8 @@ class SupertrendTrend(SwingStrategy):
         min_dist_high252_ratio: float = 0.75
         min_risk_pct: float = 1.5
         max_risk_pct: float = 10.0
+        lock_trigger_r: float = 2.5
+        lock_atr_mult: float = 1.5
         max_hold_days: int = 180
 
     def __init__(self, params: dict | None = None) -> None:
@@ -41,6 +44,8 @@ class SupertrendTrend(SwingStrategy):
             ema_fast=p.ema_fast,
             ema_slow=p.ema_slow,
         )
+        self._pending_stop: dict[str, float] = {}
+        self._pos_state: dict[str, list[float]] = {}
 
     def on_close(self, v: DailyView) -> Signal | None:
         p = self.params
@@ -79,6 +84,7 @@ class SupertrendTrend(SwingStrategy):
         if not (p.min_risk_pct <= risk_pct <= p.max_risk_pct):
             return None
 
+        self._pending_stop[v.symbol] = stop
         return self.signal(
             v,
             stop,
@@ -94,9 +100,26 @@ class SupertrendTrend(SwingStrategy):
         )
 
     def exit_mark(self, v: DailyView, held_days: int) -> ExitReason | None:
+        p = self.params
         snap = self._tracker.update(v)
+        t = v.t
+        sym = v.symbol
+        if held_days == 1:
+            entry_open = float(v.open[t])
+            stop = self._pending_stop.get(sym, entry_open * 0.95)
+            risk = max(1e-6, entry_open - stop)
+            self._pos_state[sym] = [entry_open, risk, float(v.close[t])]
+        elif held_days >= 2:
+            st = self._pos_state.get(sym)
+            if st is not None:
+                cur_c = float(v.close[t])
+                st[2] = max(st[2], cur_c)
+                mfe_r = (st[2] - st[0]) / st[1]
+                if mfe_r >= p.lock_trigger_r and math.isfinite(snap.atr14):
+                    if cur_c < st[2] - p.lock_atr_mult * snap.atr14:
+                        return ExitReason.RULE
         if held_days >= 2 and snap.st_dir == -1:
             return ExitReason.RULE
-        if held_days >= self.params.max_hold_days:
+        if held_days >= p.max_hold_days:
             return ExitReason.TIME
         return None

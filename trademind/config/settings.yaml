@@ -81,7 +81,7 @@ research:                        # AI research layer: advisory only (PLAN 11)
   prices: {}                     # per model id, e.g. "<id>": {input_per_mtok_usd: 2, output_per_mtok_usd: 10}
 
 swing:                           # daily-bar swing engine (T18, PLAN 5.2a, D35)
-  universe: config               # T21 replaces this with universe/nifty100.csv once it is reviewed
+  universe: universe/nifty100.csv  # Nifty 100 membership universe (T21)
   warmup_days: 500               # calendar days before the start date (about 340 sessions)
   regime_symbol: "NIFTY 50"
   risk:                          # PLAN 6, swing block. PLACEHOLDERS until the owner sets real capital

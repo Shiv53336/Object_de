@@ -118,7 +118,7 @@ def scan_daily_opportunities(
             sig = None
             for i in range(start_i, n):
                 sig = st.on_close(dh.view(i))
-            if sig is not None:
+            if sig is not None and not (st.block_bear_regime and regime == "BEAR"):
                 c = float(dh.view(n - 1).close[-1])
                 qty = risk_engine.size(c, sig.stop, inst)
                 swing_hits.append(
