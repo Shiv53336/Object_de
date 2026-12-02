@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -28,8 +29,9 @@ from trademind.services.learning.pairs import (
 from trademind.services.market_data.source import DataSource
 from trademind.services.strategy_engine.swing import (
     AccumDistBreakout,
+    CupHandle,
+    RallyBaseRally,
     SupertrendTrend,
-    SwingVcpV2,
     build_swing_instances,
 )
 from trademind.services.strategy_engine.swing.base import available_swing
@@ -156,10 +158,10 @@ def test_indicators_strictly_causal_and_tracker_matches_array_outputs() -> None:
 def test_registry_and_config_include_all_varsity_swing_strategies() -> None:
     cfg = load_config(Path("config"))
     reg = set(available_swing())
-    assert {"swing_vcp", "swing_vcp_v2", "accum_dist_breakout", "supertrend_trend"} <= reg
+    assert {"swing_vcp", "accum_dist_breakout", "supertrend_trend", "cup_handle", "rally_base_rally"} <= reg
     built = build_swing_instances(cfg.strategies.swing)
     ids = {s.id for s in built}
-    assert ids == {"accum_dist_breakout", "supertrend_trend"}
+    assert ids == {"accum_dist_breakout", "supertrend_trend", "rally_base_rally"}
 
 
 # ---- accum_dist_breakout --------------------------------------------------------------------------
@@ -250,34 +252,60 @@ def test_accum_dist_breakout_fires_on_accumulation_rejects_distribution_and_trai
     assert exited_at is not None and exited_at > 5
 
 
-# ---- swing_vcp_v2 & supertrend_trend --------------------------------------------------------------
+# ---- cup_handle, rally_base_rally & supertrend_trend -----------------------------------------------
 
 
-def test_swing_vcp_v2_fires_on_contracting_base_and_rides_past_v1_40d_cap() -> None:
-    # Build 230-day Stage-2 advance + 60-day multi-contraction VCP + breakout
-    closes = [100.0 + 0.5 * i for i in range(230)]
-    base_top = closes[-1]
-    # Wave 1 (-12%), Wave 2 (-6%), Wave 3 (-2.5%) inside 60 bars -> clear contracting VCP
-    wave = (
-        [base_top - 2.0 * i for i in range(10)]
-        + [base_top - 18.0 + 1.8 * i for i in range(10)]
-        + [base_top - 1.0 * i for i in range(10)]
-        + [base_top - 9.0 + 0.9 * i for i in range(10)]
-        + [base_top - 0.4 * i for i in range(10)]
-        + [base_top - 3.6 + 0.35 * i for i in range(10)]
-    )
-    all_c = closes + wave + [base_top + 4.0]
-    vols = [100_000.0] * 230 + [85_000.0] * 55 + [50_000.0] * 5 + [220_000.0]
-    df = _make_bars(all_c, volumes=vols)
-    hist = DailyHistory("VCP2", df)
-    strat = SwingVcpV2()
+def test_cup_handle_fires_on_u_cup_and_upper_handle_breakout() -> None:
+    # 210-bar Stage-2 advance -> 50-bar smooth U-cup (depth ~18%) -> 10-bar tight upper handle -> breakout
+    pre = [100.0 + 0.5 * i for i in range(210)]
+    rim = pre[-1]
+    # Cup: 16 bars down to ~82% rim, 18 bars rounded bottom, 16 bars recovery back near rim
+    left = [rim * (1.0 - 0.18 * (k / 15.0)) for k in range(16)]
+    mid_base = left[-1]
+    bottom = [mid_base + 1.5 * math.sin(k / 17.0 * math.pi) for k in range(18)]
+    right = [mid_base + (rim - mid_base) * (k / 15.0) for k in range(16)]
+    cup = left + bottom + right
+    # Handle: 10 bars shallow upper-half drift (~4% deep) on quiet volume
+    handle = [rim * (0.99 - 0.003 * k) for k in range(10)]
+    bo = rim * 1.02
+    all_c = pre + cup + handle + [bo]
+    opens = [c * 0.996 for c in all_c[:-1]] + [handle[-1]]
+    highs = [max(o, c) * 1.005 for o, c in zip(opens, all_c, strict=True)]
+    lows = [min(o, c) * 0.995 for o, c in zip(opens, all_c, strict=True)]
+    vols = [100_000.0] * (len(pre) + len(cup)) + [60_000.0] * len(handle) + [200_000.0]
+    df = _make_bars(all_c, opens, highs, lows, vols)
+    hist = DailyHistory("CUP", df)
+    strat = CupHandle()
     for t in range(len(df) - 1):
         strat.on_close(hist.view(t))
     sig = strat.on_close(hist.view(len(df) - 1))
     assert sig is not None and sig.target is None
-    assert sig.features["n_contractions"] >= 2
-    # Still open at held_days == 45 while uptrend continues smoothly
-    assert strat.exit_mark(hist.view(len(df) - 1), 45) is None
+    assert 10.0 <= sig.features["cup_depth_pct"] <= 35.0
+    assert sig.features["handle_depth_pct"] <= 12.0
+
+
+def test_rally_base_rally_fires_on_impulse_tight_base_breakout() -> None:
+    # 245-bar Stage-2 advance -> 6-bar strong leg-in rally (+12%) -> 5-bar tight upper pause (<3%) -> breakout
+    pre = [100.0 + 0.45 * i for i in range(245)]
+    base_px = pre[-1]
+    rally = [base_px * (1.0 + 0.02 * (k + 1)) for k in range(6)]
+    pause_lvl = rally[-1]
+    base = [pause_lvl * (0.995 + 0.003 * ((k % 3) - 1)) for k in range(5)]
+    bo = pause_lvl * 1.025
+    all_c = pre + rally + base + [bo]
+    opens = [c * 0.996 for c in all_c[:-1]] + [pause_lvl * 0.998]
+    highs = [max(o, c) * 1.004 for o, c in zip(opens, all_c, strict=True)]
+    lows = [min(o, c) * 0.996 for o, c in zip(opens, all_c, strict=True)]
+    vols = [100_000.0] * len(pre) + [160_000.0] * len(rally) + [75_000.0] * len(base) + [210_000.0]
+    df = _make_bars(all_c, opens, highs, lows, vols)
+    hist = DailyHistory("RBR", df)
+    strat = RallyBaseRally()
+    for t in range(len(df) - 1):
+        strat.on_close(hist.view(t))
+    sig = strat.on_close(hist.view(len(df) - 1))
+    assert sig is not None and sig.target is None
+    assert sig.features["rally_gain_pct"] >= 7.0
+    assert sig.features["base_range_pct"] <= 8.0
 
 
 def test_supertrend_trend_fires_only_on_bullish_flip_in_aligned_uptrend() -> None:
@@ -376,7 +404,8 @@ def test_cli_pairs_and_strategies_smoke() -> None:
     res_strat = runner.invoke(app, ["strategies"])
     assert res_strat.exit_code == 0
     assert "accum_dist_breakout" in res_strat.stdout
-    assert "swing_vcp_v2" in res_strat.stdout
+    assert "cup_handle" in res_strat.stdout
+    assert "rally_base_rally" in res_strat.stdout
     assert "supertrend_trend" in res_strat.stdout
 
     res_pairs = runner.invoke(app, ["pairs", "--help"])
