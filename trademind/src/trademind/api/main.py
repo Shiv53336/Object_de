@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -12,13 +13,25 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from trademind import __version__
 from trademind.database.journal import Journal, jsonable
+from trademind.services.execution.live_state import (
+    live_payload_from_journal_run,
+    read_live_snapshot,
+    summarize_live_payload,
+)
 from trademind.services.learning.metrics import scoreboard
+from trademind.shared.clock import IST
 from trademind.shared.config import load_config, runtime_paths
 
 
-def create_app(database_url: str | None = None, api_token: str | None = None) -> FastAPI:
+def create_app(
+    database_url: str | None = None,
+    api_token: str | None = None,
+    live_state_path: Path | None = None,
+) -> FastAPI:
     cfg = load_config()
-    journal = Journal(database_url or runtime_paths().database_url)
+    paths = runtime_paths()
+    journal = Journal(database_url or paths.database_url)
+    state_path = live_state_path if live_state_path is not None else (paths.data_dir / "live_state.json")
     token = api_token if api_token is not None else os.environ.get("TRADEMIND_API_TOKEN", "")
     app = FastAPI(title="TRADEMIND", version=__version__)
 
@@ -52,6 +65,29 @@ def create_app(database_url: str | None = None, api_token: str | None = None) ->
             "mode": str(cfg.settings.execution.mode),
             "version": __version__,
         }
+
+    @app.get("/live", dependencies=[Depends(auth)])
+    def live_status() -> dict:
+        snap = read_live_snapshot(state_path)
+        today_str = datetime.now(IST).date().isoformat()
+        if snap is not None and (snap.get("status") == "running" or snap.get("day") == today_str):
+            return snap
+        runs_df = journal.read_runs(50)
+        if not runs_df.empty:
+            paper_runs = runs_df[(runs_df["mode"] == "paper") & (runs_df["status"] != "superseded")]
+            if not paper_runs.empty:
+                latest = paper_runs.iloc[0].to_dict()
+                trades_df = journal.read_trades(str(latest["run_id"]))
+                return live_payload_from_journal_run(latest, trades_df)
+        return summarize_live_payload(
+            run_id=None,
+            day=today_str,
+            status="idle",
+            source="empty",
+            instances=[ic.instance_id for ic in cfg.strategies.instances if ic.enabled],
+            open_positions=[],
+            closed_trades=[],
+        )
 
     @app.get("/runs", dependencies=[Depends(auth)])
     def runs(limit: int = Query(50, ge=1, le=500)) -> list[dict]:

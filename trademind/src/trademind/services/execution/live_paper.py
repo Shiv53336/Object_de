@@ -25,12 +25,14 @@ import logging
 import threading
 from collections.abc import Callable, Iterable
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 
 from trademind.database.journal import Journal
 from trademind.services.backtesting.dataset import SymbolData, prepare_symbol
 from trademind.services.backtesting.session import DayResult, EngineSession
+from trademind.services.execution.live_state import build_runner_snapshot, write_live_snapshot
 from trademind.services.instrument_registry.registry import build_instruments
 from trademind.services.learning.metrics import scoreboard
 from trademind.services.market_data.aggregate import BarAggregator
@@ -90,6 +92,7 @@ class LivePaperRunner:
         fetch_minutes: FetchMinutes | None = None,
         stall_seconds: float = 30.0,
         give_up_minutes: float = 10.0,
+        state_path: Path | None = None,
     ) -> None:
         s = cfg.settings
         v = s.validation
@@ -168,6 +171,9 @@ class LivePaperRunner:
         self.filled_minutes = 0
         self.empty_minutes = 0
         self.stalls = 0
+        self.state_path = state_path
+        self._last_bar_ts: pd.Timestamp | None = None
+        self._write_live_state("running")
 
     # ---- inputs ------------------------------------------------------------------------
     def _add_bars(self, bars: Iterable[dict]) -> None:
@@ -329,7 +335,25 @@ class LivePaperRunner:
         if g == self.engine.sel_g:
             opening = {sym: sd.opening(self.day) for sym, sd in self._full.items()}
         self.engine.step(g, frames, opening)
+        self._last_bar_ts = self.stamps[g]
         self._notify()
+        self._write_live_state("running")
+
+    def _write_live_state(self, status: str) -> None:
+        if self.state_path is None:
+            return
+        payload = build_runner_snapshot(
+            run_id=self.run_id,
+            day=self.day,
+            status=status,
+            instances=[x.instance_id for x in self.instances],
+            positions=self.broker.positions,
+            closed_trades=self.engine.closed_trades(),
+            latest_bars=self._today,
+            last_bar_ts=self._last_bar_ts,
+            health=self.health_note(),
+        )
+        write_live_snapshot(self.state_path, payload)
 
     def _notify(self) -> None:
         for key, pos in self.broker.positions.items():
@@ -370,6 +394,7 @@ class LivePaperRunner:
                     if rows:
                         self.live_store.write(sym, self.interval, self._today_df(sym))
             self._notify()
+            self._write_live_state(status)
             text = self.summary(res)
             if status != "done":
                 text += f"\nRun ended early ({status}); it does not count as a paper day."

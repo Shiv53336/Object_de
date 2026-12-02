@@ -65,7 +65,13 @@ def test_scoreboard_grouping_and_markdown() -> None:
 
 @pytest.fixture
 def client(tmp_path) -> TestClient:
-    return TestClient(create_app(f"sqlite:///{tmp_path / 'api.sqlite'}", api_token="secret"))
+    return TestClient(
+        create_app(
+            f"sqlite:///{tmp_path / 'api.sqlite'}",
+            api_token="secret",
+            live_state_path=tmp_path / "live_state.json",
+        )
+    )
 
 
 AUTH = {"Authorization": "Bearer secret"}
@@ -79,7 +85,124 @@ def test_health_is_public(client: TestClient) -> None:
 def test_dashboard_page_is_static(client: TestClient) -> None:
     r = client.get("/dashboard")
     assert r.status_code == 200 and "TRADEMIND" in r.text and "Authorization" in r.text
+    assert "Live Paper Market Monitor" in r.text and "Strategy-Wise" in r.text
     assert client.get("/", follow_redirects=False).headers["location"] == "/dashboard"
+
+
+def test_live_endpoint_auth_snapshot_and_journal_fallback(tmp_path) -> None:
+    from datetime import date
+
+    from trademind.database.journal import Journal
+    from trademind.services.execution.live_state import summarize_live_payload, write_live_snapshot
+    from trademind.shared.enums import ExitReason, Side
+    from trademind.shared.models import Trade
+
+    db_url = f"sqlite:///{tmp_path / 'live.sqlite'}"
+    state_file = tmp_path / "live_state.json"
+    c = TestClient(create_app(db_url, api_token="secret", live_state_path=state_file))
+
+    assert c.get("/live").status_code == 401
+    idle = c.get("/live", headers=AUTH)
+    assert idle.status_code == 200 and idle.json()["status"] == "idle"
+
+    # Write an active live snapshot and confirm /live returns open MTM + strategy breakdown
+    snap = summarize_live_payload(
+        run_id="live-1",
+        day=date(2026, 12, 3),
+        status="running",
+        source="live_stream",
+        instances=["orb_momentum@5minute", "orb_momentum@15minute"],
+        open_positions=[{
+            "instance_id": "orb_momentum@5minute",
+            "symbol": "INFY",
+            "side": "LONG",
+            "qty": 100,
+            "entry_ts": "2026-12-03T09:35:00+05:30",
+            "entry_price": 1500.0,
+            "ltp": 1520.0,
+            "stop": 1490.0,
+            "target": 1520.0,
+            "risk_per_unit": 10.0,
+            "notional": 150000.0,
+            "unrealized_pnl": 2000.0,
+            "unrealized_r": 2.0,
+        }],
+        closed_trades=[{
+            "trade_id": "t1",
+            "instance_id": "orb_momentum@15minute",
+            "symbol": "LT",
+            "side": "SHORT",
+            "qty": 50,
+            "entry_ts": "2026-12-03T09:35:00+05:30",
+            "exit_ts": "2026-12-03T10:15:00+05:30",
+            "entry_price": 4000.0,
+            "exit_price": 3980.0,
+            "exit_reason": "TARGET",
+            "gross_pnl": 1000.0,
+            "costs": 80.0,
+            "net_pnl": 920.0,
+            "r_multiple": 0.92,
+            "stop": 4020.0,
+            "target": 3960.0,
+        }],
+    )
+    write_live_snapshot(state_file, snap)
+    live_res = c.get("/live", headers=AUTH)
+    assert live_res.status_code == 200
+    body = live_res.json()
+    assert body["totals"]["total_pnl"] == pytest.approx(2920.0)
+    assert body["totals"]["unrealized_pnl"] == pytest.approx(2000.0)
+    assert body["totals"]["realized_pnl"] == pytest.approx(920.0)
+    assert len(body["strategy_summary"]) == 2
+
+    # Remove live snapshot and verify fallback reads latest journal paper run cleanly
+    state_file.unlink()
+    j = Journal(db_url)
+    rid = j.start_run(
+        mode="paper",
+        data_split="live",
+        period_start=date(2026, 12, 2),
+        period_end=date(2026, 12, 2),
+        config_hash="cfg",
+        source="kite-live",
+        instances=["orb_momentum@5minute"],
+    )
+    j.log_trades([
+        Trade(
+            trade_id="jt1",
+            run_id=rid,
+            signal_id="s1",
+            strategy_id="orb_momentum",
+            strategy_version="1",
+            timeframe="5minute",
+            instance_id="orb_momentum@5minute",
+            symbol="SBIN",
+            side=Side.LONG,
+            qty=100,
+            signal_ts=pd.Timestamp("2026-12-02 09:30:00+05:30"),
+            entry_ts=pd.Timestamp("2026-12-02 09:31:00+05:30"),
+            entry_price=1000.0,
+            exit_ts=pd.Timestamp("2026-12-02 10:00:00+05:30"),
+            exit_price=1010.0,
+            exit_reason=ExitReason.TARGET,
+            stop=995.0,
+            target=1010.0,
+            risk_per_unit=5.0,
+            gross_pnl=1000.0,
+            costs=50.0,
+            net_pnl=950.0,
+            r_multiple=1.9,
+            mfe_r=2.0,
+            mae_r=0.0,
+        )
+    ])
+    j.finish_run(rid, status="done", n_signals=1, n_trades=1, sessions=[date(2026, 12, 2)])
+    j.engine.dispose()
+
+    fb = c.get("/live", headers=AUTH).json()
+    assert fb["source"] == "journal" and fb["run_id"] == rid
+    assert fb["totals"]["realized_pnl"] == pytest.approx(950.0)
+    assert fb["closed_trades"][0]["symbol"] == "SBIN"
 
 
 def test_endpoints_need_token(client: TestClient, tmp_path) -> None:
