@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from trademind.services.learning.diagnose import diagnose, propose
+from trademind.services.learning.diagnose import diagnose, from_journal_trades, propose
 
 
 def trades(
@@ -78,3 +78,25 @@ def test_missing_columns_are_skipped() -> None:
     d = diagnose(pd.DataFrame({"net_r": [0.1, -0.2, 0.3]}), "bare")
     assert d.trap is None and d.gross_r is None and d.positive_years == (0, 0)
     assert propose(d) == []
+
+
+def test_from_journal_trades_and_stock_trend() -> None:
+    raw = pd.DataFrame(
+        {
+            "r_multiple": [0.9, -1.1] * 120,
+            "gross_pnl": [1000.0, -1000.0] * 120,
+            "costs": [100.0, 100.0] * 120,
+            "risk_per_unit": [10.0] * 240,
+            "qty": [100] * 240,
+            "mfe_r": [1.5, 0.2] * 120,
+            "exit_reason": ["TARGET", "STOP"] * 120,
+            "entry_ts": pd.date_range("2025-05-01 09:30", periods=240, freq="D", tz="Asia/Kolkata"),
+            "context": [{"market_regime": "TRENDING_UP"}, {"market_regime": "TRENDING_DOWN"}] * 120,
+        }
+    )
+    norm = from_journal_trades(raw)
+    norm["stock_up"] = [i % 2 == 0 for i in range(240)]
+    d = diagnose(norm, "journal_run")
+    assert d.up_r == pytest.approx(0.9) and d.down_r == pytest.approx(-1.1)
+    assert d.stock_up_r == pytest.approx(0.9) and d.stock_down_r == pytest.approx(-1.1)
+    assert any(p.problem == "depends on the stock trend" for p in propose(d))

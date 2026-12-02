@@ -48,7 +48,36 @@ class Diagnosis:
     earlier_r: float | None = None
     up_r: float | None = None
     down_r: float | None = None
+    stock_up_r: float | None = None
+    stock_down_r: float | None = None
     by_year: dict[int, float] = field(default_factory=dict)
+
+
+def from_journal_trades(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize Journal.read_trades output into the columns `diagnose` expects."""
+    if df.empty:
+        return pd.DataFrame(columns=["net_r"])
+    out = pd.DataFrame(index=df.index)
+    out["net_r"] = df["r_multiple"].astype(float)
+    if "risk_per_unit" in df and "qty" in df:
+        risk = df["risk_per_unit"].astype(float) * df["qty"].astype(float)
+        valid = risk > 0
+        if "gross_pnl" in df:
+            out["gross_r"] = np.where(valid, df["gross_pnl"].astype(float) / risk, np.nan)
+        if "costs" in df:
+            out["cost_r"] = np.where(valid, df["costs"].astype(float) / risk, np.nan)
+    for col in ("mfe_r", "mae_r", "exit_reason"):
+        if col in df:
+            out[col] = df[col]
+    if "entry_ts" in df:
+        out["date"] = pd.to_datetime(df["entry_ts"], utc=True).dt.tz_convert("Asia/Kolkata").dt.date
+    if "context" in df:
+        out["market_up"] = df["context"].map(
+            lambda c: True
+            if isinstance(c, dict) and c.get("market_regime") == "TRENDING_UP"
+            else (False if isinstance(c, dict) and c.get("market_regime") == "TRENDING_DOWN" else np.nan)
+        )
+    return out
 
 
 def _mean(s: pd.Series) -> float | None:
@@ -94,9 +123,22 @@ def diagnose(df: pd.DataFrame, name: str, min_year: int = 10) -> Diagnosis:
         if recent.sum() >= MIN_SPLIT and (~recent).sum() >= MIN_SPLIT:
             d.recent_r, d.earlier_r = _mean(r[recent]), _mean(r[~recent])
     if "market_up" in df:
-        up = df["market_up"].astype(bool)
-        if up.sum() >= MIN_SPLIT and (~up).sum() >= MIN_SPLIT:
-            d.up_r, d.down_r = _mean(r[up]), _mean(r[~up])
+        mu = df["market_up"].dropna()
+        if len(mu) == len(df):
+            up = df["market_up"].astype(bool)
+            if up.sum() >= MIN_SPLIT and (~up).sum() >= MIN_SPLIT:
+                d.up_r, d.down_r = _mean(r[up]), _mean(r[~up])
+        elif len(mu) >= 2 * MIN_SPLIT:
+            sub = df.loc[mu.index]
+            up = mu.astype(bool)
+            if up.sum() >= MIN_SPLIT and (~up).sum() >= MIN_SPLIT:
+                d.up_r, d.down_r = _mean(r.loc[sub.index][up]), _mean(r.loc[sub.index][~up])
+    if "stock_up" in df:
+        su = df["stock_up"].dropna()
+        if len(su) >= 2 * MIN_SPLIT:
+            up = su.astype(bool)
+            if up.sum() >= MIN_SPLIT and (~up).sum() >= MIN_SPLIT:
+                d.stock_up_r, d.stock_down_r = _mean(r.loc[su.index][up]), _mean(r.loc[su.index][~up])
     return d
 
 
@@ -159,6 +201,19 @@ def propose(d: Diagnosis) -> list[Proposal]:
                 "depends on the market regime",
                 f"{d.up_r:+.3f}R with the Nifty above its 200-day average, {d.down_r:+.3f}R below",
                 f"a market filter: trade only in a {better} market",
+            )
+        )
+    if (
+        d.stock_up_r is not None
+        and d.stock_down_r is not None
+        and abs(d.stock_up_r - d.stock_down_r) >= REGIME_GAP
+    ):
+        better = "uptrending" if d.stock_up_r > d.stock_down_r else "downtrending"
+        out.append(
+            Proposal(
+                "depends on the stock trend",
+                f"{d.stock_up_r:+.3f}R above SMA200, {d.stock_down_r:+.3f}R below",
+                f"a stock trend filter: trade only {better} stocks",
             )
         )
     if d.recent_r is not None and d.earlier_r is not None and d.earlier_r - d.recent_r >= DECAY_GAP:

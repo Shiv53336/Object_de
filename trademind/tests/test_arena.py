@@ -6,6 +6,7 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from trademind.services.learning import arena
 from trademind.services.learning.diagnose import Diagnosis
@@ -110,3 +111,80 @@ def test_counted_and_scoreboard_statuses() -> None:
     assert sb.loc["a", "status"] == "owner review"
     assert sb.loc["b", "status"] == "retired"
     assert sb.loc["c", "status"].startswith("collecting")
+
+
+def test_evolve_generates_children_from_top_parent() -> None:
+    base = diag()
+    round1 = arena.generate(base, TODAY)
+    days = pd.bdate_range("2026-12-02", periods=30).date
+    rows = []
+    for i, d in enumerate(days):
+        # Parent `entry` has givebacks and small moves, outperforming `control`
+        rows.append(
+            {
+                "variant": "control",
+                "confirmed": d,
+                "status": "closed",
+                "net_r": -0.1,
+                "gross_r": -0.04,
+                "cost_r": 0.06,
+                "mfe_r": 0.4,
+                "exit_reason": "STOP",
+            }
+        )
+        rows.append(
+            {
+                "variant": "entry",
+                "confirmed": d,
+                "status": "closed",
+                "net_r": 1.2 if i % 2 == 0 else -1.05,
+                "gross_r": 1.26 if i % 2 == 0 else -0.99,
+                "cost_r": 0.06,
+                "mfe_r": 1.3 if i % 2 == 1 else 0.9,
+                "exit_reason": "STOP" if i % 2 == 1 else "TIME",
+            }
+        )
+    round2 = arena.evolve(round1, pd.DataFrame(rows), base, date(2027, 1, 15), max_new=3)
+    assert len(round2) == len(round1) + 3
+    children = [v for v in round2 if v.generation == 1]
+    assert len(children) == 3
+    assert all(v.parent == "entry" and v.created == "2027-01-15" for v in children)
+    assert [v.created for v in round2[: len(round1)]] == ["2026-12-02"] * len(round1)
+
+
+def test_causal_breakeven_and_trailing_stop() -> None:
+    cfg = load_config("config")
+    # Hand-built bars: entry at open=100, stop=90 (1R=10).
+    # Bar 1 closes at 112 (+1.2R -> arms breakeven_at_r=1.0 for bar 2+).
+    # Bar 2 dips to 95 (above original stop 90, below breakeven ~100.35) -> exits near BE!
+    o = np.array([98.0, 100.0, 111.0, 110.0])
+    h = np.array([101.0, 113.0, 112.0, 111.0])
+    lo = np.array([97.0, 99.0, 95.0, 96.0])
+    c = np.array([100.0, 112.0, 96.0, 98.0])
+    a = np.array([2.0, 2.0, 2.0, 2.0])
+    slip = 0.0
+    v_static = arena.Variant("static", target_r=2.0, max_hold=10)
+    v_be = arena.Variant("be1", target_r=2.0, max_hold=10, breakeven_at_r=1.0)
+    v_tr = arena.Variant("trail", target_r=0.0, max_hold=10, trail_atr_mult=2.0)
+
+    r_static = arena.simulate_variant(o, h, lo, c, a, 1, 90.0, v_static, slip, cfg)
+    r_be = arena.simulate_variant(o, h, lo, c, a, 1, 90.0, v_be, slip, cfg)
+    r_tr = arena.simulate_variant(o, h, lo, c, a, 1, 90.0, v_tr, slip, cfg)
+    assert r_static is not None and r_static["exit_reason"] == "PERIOD_END"
+    assert r_be is not None and r_be["exit_reason"] == "STOP" and r_be["exit"] > 100.0
+    # Trail after bar 1 close=112 with ATR=2, mult=2 -> stop=108 -> bar 2 open=111, low=95 hits 108!
+    assert r_tr is not None and r_tr["exit_reason"] == "STOP" and r_tr["exit"] == pytest.approx(108.0)
+
+
+def test_stock_trend_filter_in_scan() -> None:
+    cfg = load_config("config")
+    d = _random_daily(n=600, seed=19)
+    since = d["ts"].dt.date.iloc[250]
+    vs = [arena.Variant("up_only", stock_trend="up")]
+    rows = pd.DataFrame(
+        arena.scan(d, "X", cfg, since, vs, lambda _day: True, stock_up=lambda day: day.day % 2 == 0)
+    )
+    taken = rows[rows["status"].isin(["open", "closed"])]
+    assert len(taken) > 0
+    assert (pd.to_datetime(taken["confirmed"]).dt.day % 2 == 0).all()
+    assert (rows.loc[rows["why"] == "stock trend filter", "confirmed"].map(lambda x: x.day % 2) == 1).all()
