@@ -16,6 +16,7 @@ instances:
 # Swing instances run on daily bars only (T18).
 swing:
   - {id: swing_vcp, enabled: false}
-  - {id: swing_vcp_v2, enabled: false}
   - {id: accum_dist_breakout, enabled: true}
   - {id: supertrend_trend, enabled: true}
+  - {id: cup_handle, enabled: false}
+  - {id: rally_base_rally, enabled: true}
