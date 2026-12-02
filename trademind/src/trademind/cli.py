@@ -46,6 +46,12 @@ from trademind.services.execution.paper_check import (
 from trademind.services.fo.bhavcopy import fetch_day, fetch_raw, index_options
 from trademind.services.fo.expiry import REF_LOT, SEBI_CHANGE, expiry_trades
 from trademind.services.fo.expiry import TESTS as EXPIRY_TESTS
+from trademind.services.fo.options import (
+    OPTION_STRATEGIES,
+    OptionBacktestConfig,
+    format_options_report,
+    run_options_backtest,
+)
 from trademind.services.fo.signals import (
     BUILDUP_DAYS,
     GAIN_OI,
@@ -2376,6 +2382,63 @@ def scan_eod(
         universe_name=uni,
     )
     typer.echo(format_scan_report(rep))
+
+
+@options_app.command("varsity")
+def options_varsity(
+    strategy: Annotated[
+        str,
+        typer.Option(help="all | debit_spread_trend | long_option_trend | long_straddle_squeeze"),
+    ] = "all",
+    start: Annotated[str, typer.Option(help="Start date, YYYY-MM-DD")] = "2016-01-01",
+    end: Annotated[str, typer.Option(help="End date, YYYY-MM-DD (before holdout_start)")] = "2026-04-30",
+    symbols: Annotated[str, typer.Option(help="Comma list: NIFTY,BANKNIFTY")] = "NIFTY,BANKNIFTY",
+    min_dte: Annotated[int, typer.Option(help="Minimum days to expiry at entry")] = 8,
+    max_dte: Annotated[int, typer.Option(help="Maximum days to expiry at entry")] = 35,
+    spread_width_pct: Annotated[float, typer.Option(help="OTM short strike width for spreads")] = 0.015,
+    stop_loss_pct: Annotated[float, typer.Option(help="Stop loss fraction of premium paid")] = 0.50,
+    target_pct: Annotated[float | None, typer.Option(help="Optional profit target fraction")] = None,
+    data_split: Annotated[str, typer.Option(help="research | holdout | forward")] = "research",
+    config_dir: ConfigDir = None,
+) -> None:
+    """Varsity Module 5 & 6 index option buying and debit spread backtest on bhavcopy data."""
+    cfg = load_config(config_dir)
+    paths = runtime_paths()
+    opt_path = paths.data_dir / "fo" / "index_options.parquet"
+    if not opt_path.exists():
+        typer.echo(f"error: {opt_path} not found; run `trademind data fo-options` first", err=True)
+        raise typer.Exit(2)
+    opts_df = pd.read_parquet(opt_path)
+    day_src = ParquetStore(paths.bars_dir)
+    sym_tuple = tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
+    chosen = OPTION_STRATEGIES if strategy == "all" else (strategy,)
+    for strat_name in chosen:
+        if strat_name not in OPTION_STRATEGIES:
+            raise typer.BadParameter(f"unknown option strategy {strat_name!r}")
+        ocfg = OptionBacktestConfig(
+            strategy=strat_name,
+            min_dte=min_dte,
+            max_dte=max_dte,
+            spread_width_pct=spread_width_pct,
+            stop_loss_pct=stop_loss_pct,
+            target_pct=target_pct,
+        )
+        try:
+            trades = run_options_backtest(
+                cfg,
+                day_src,
+                opts_df,
+                _date(start),
+                _date(end),
+                data_split=data_split,
+                opt_cfg=ocfg,
+                symbols=sym_tuple,
+            )
+        except TrademindError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(2) from exc
+        typer.echo(format_options_report(trades, label=strat_name))
+        typer.echo("")
 
 
 if __name__ == "__main__":
