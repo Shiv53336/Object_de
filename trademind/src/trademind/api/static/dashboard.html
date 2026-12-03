@@ -151,8 +151,20 @@ let refreshTimer = null;
 
 $("token").value = sessionStorage.getItem("tm_token") || "";
 
+function cleanToken(raw) {
+  let t = String(raw || "").trim();
+  if (/^export\s+/i.test(t)) t = t.replace(/^export\s+/i, "").trim();
+  if (/^TRADEMIND_API_TOKEN\s*=/i.test(t)) t = t.replace(/^TRADEMIND_API_TOKEN\s*=/i, "").trim();
+  if (/^Bearer\s+/i.test(t)) t = t.replace(/^Bearer\s+/i, "").trim();
+  if (t.length >= 2 && ((t[0] === '"' && t.at(-1) === '"') || (t[0] === "'" && t.at(-1) === "'"))) {
+    t = t.slice(1, -1).trim();
+  }
+  return t;
+}
+
 async function api(path) {
-  const r = await fetch(path, { headers: { Authorization: "Bearer " + $("token").value } });
+  const tok = cleanToken($("token").value);
+  const r = await fetch(path, { headers: { Authorization: "Bearer " + tok } });
   if (!r.ok) throw new Error(path + ": " + r.status + " " + (await r.text()));
   return r.json();
 }
@@ -368,7 +380,9 @@ function scheduleRefresh() {
 
 async function go() {
   $("err").textContent = "";
-  sessionStorage.setItem("tm_token", $("token").value);
+  const tok = cleanToken($("token").value);
+  $("token").value = tok;
+  sessionStorage.setItem("tm_token", tok);
   try {
     const h = await (await fetch("/health")).json();
     $("mode").textContent = h.mode + " · db " + h.db;
