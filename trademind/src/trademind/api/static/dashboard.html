@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TRADEMIND · Live & Strategy P&amp;L</title>
+<title>TRADEMIND · Live P&amp;L</title>
 <style>
   :root {
     --bg:#0b0c0e; --panel:#141519; --panel2:#191b20; --line:#262930;
@@ -51,10 +51,14 @@
   <span class="pill" id="liveBadge">IDLE</span>
   <span class="muted" id="liveMeta" style="font-size:12px"></span>
   <div class="row" style="margin-left:auto">
+    <label class="row" style="font-size:12px;color:var(--muted);gap:5px">
+      Starting Balance ₹
+      <input id="openBal" type="number" min="1000" step="1000" value="100000" style="width:105px">
+    </label>
     <label class="row" style="font-size:12px;color:var(--muted);gap:5px;cursor:pointer">
       <input type="checkbox" id="autoRefresh" checked> Live 5s refresh
     </label>
-    <input id="token" type="password" placeholder="API token (from .env)" size="26">
+    <input id="token" type="password" placeholder="API token (from .env)" size="24">
     <button id="go">Connect</button>
   </div>
 </header>
@@ -65,17 +69,17 @@
   <!-- Live / Latest Paper Session Overview -->
   <section>
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
-      <h2 style="margin:0">Live Paper Market Monitor</h2>
+      <h2 style="margin:0">Live Paper Market Monitor (₹ Account View)</h2>
       <div class="row">
         <span class="muted" id="liveHealth" style="font-size:12px"></span>
         <button class="ghost" id="clearStratFilter" style="display:none">Show all strategies</button>
       </div>
     </div>
     <div class="kpis">
-      <div class="kpi"><div class="lbl">Total Day P&amp;L</div><div class="val" id="kpiTotal">-</div><div class="sub" id="kpiTotalR">-</div></div>
-      <div class="kpi"><div class="lbl">Realized Closed P&amp;L</div><div class="val" id="kpiRealized">-</div><div class="sub" id="kpiCosts">-</div></div>
-      <div class="kpi"><div class="lbl">Unrealized Open MTM</div><div class="val" id="kpiUnrealized">-</div><div class="sub" id="kpiOpenCount">-</div></div>
-      <div class="kpi"><div class="lbl">Win Rate &amp; Count</div><div class="val" id="kpiWinRate">-</div><div class="sub" id="kpiCounts">-</div></div>
+      <div class="kpi"><div class="lbl">Account Balance</div><div class="val" id="kpiBalance">₹1,00,000</div><div class="sub" id="kpiReturn">0.00% vs ₹1,00,000</div></div>
+      <div class="kpi"><div class="lbl">Today's Total P&amp;L</div><div class="val" id="kpiTotal">-</div><div class="sub" id="kpiTotalBreakdown">-</div></div>
+      <div class="kpi"><div class="lbl">Closed Profit / Loss</div><div class="val" id="kpiRealized">-</div><div class="sub" id="kpiCosts">-</div></div>
+      <div class="kpi"><div class="lbl">Running Open P&amp;L</div><div class="val" id="kpiUnrealized">-</div><div class="sub" id="kpiCounts">-</div></div>
     </div>
   </section>
 
@@ -90,13 +94,13 @@
 
   <!-- Live Open Positions -->
   <section>
-    <h2>Open Positions (Live Mark-to-Market)</h2>
+    <h2>Open Trades Right Now (Live Profit / Loss)</h2>
     <table id="openPositions"></table>
   </section>
 
   <!-- Live / Latest Session Closed Trades -->
   <section>
-    <h2>Session Closed Trades (Per-Trade P&amp;L)</h2>
+    <h2>Closed Trades Today (Per-Trade Profit &amp; Loss)</h2>
     <table id="liveTrades"></table>
   </section>
 
@@ -108,9 +112,9 @@
 
   <section>
     <div class="filter-bar">
-      <h2 style="margin:0">Run Scoreboard</h2>
+      <h2 style="margin:0">Strategy Summary for Selected Run</h2>
       <select id="by">
-        <option value="">by instance</option>
+        <option value="">by strategy</option>
         <option>market_regime</option>
         <option>time_bucket</option>
         <option>timeframe</option>
@@ -127,14 +131,14 @@
   </section>
 
   <section>
-    <h2>Cumulative R by Strategy</h2>
+    <h2>Cumulative Profit / Loss (₹) by Strategy</h2>
     <svg id="curve" viewBox="0 0 1000 220" preserveAspectRatio="none"></svg>
     <div id="legend" class="row muted" style="font-size:12px;margin-top:6px"></div>
   </section>
 
   <section>
     <div class="filter-bar">
-      <h2 style="margin:0">Selected Run Per-Trade P&amp;L (latest 300)</h2>
+      <h2 style="margin:0">Selected Run Per-Trade Profit &amp; Loss (latest 300)</h2>
       <select id="histStratFilter"><option value="">All strategies</option></select>
     </div>
     <table id="trades"></table>
@@ -150,6 +154,13 @@ let cachedRunTrades = [];
 let refreshTimer = null;
 
 $("token").value = sessionStorage.getItem("tm_token") || "";
+const savedBal = Number(localStorage.getItem("tm_open_bal") || 100000);
+$("openBal").value = Number.isFinite(savedBal) && savedBal > 0 ? savedBal : 100000;
+
+function getOpenBalance() {
+  const v = Number($("openBal").value);
+  return Number.isFinite(v) && v > 0 ? v : 100000;
+}
 
 function cleanToken(raw) {
   let t = String(raw || "").trim();
@@ -174,25 +185,28 @@ const fmt = (v, d = 2) => {
   if (typeof v === "number") return v.toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d });
   return String(v);
 };
-const rsFmt = (v) => v === null || v === undefined || Number.isNaN(v) ? "-" : (v >= 0 ? "+₹" : "-₹") + Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });
-const rFmt = (v) => v === null || v === undefined || Number.isNaN(v) ? "-" : (v >= 0 ? "+" : "") + Number(v).toFixed(2) + "R";
+const rsPlain = (v) => v === null || v === undefined || Number.isNaN(v) ? "-" : "₹" + Number(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+const rsSigned = (v) => v === null || v === undefined || Number.isNaN(v) ? "-" : (v >= 0 ? "+₹" : "-₹") + Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+const pctSigned = (v) => v === null || v === undefined || Number.isNaN(v) ? "-" : (v >= 0 ? "+" : "") + Number(v).toFixed(2) + "%";
 const shortTs = (v) => !v ? "-" : String(v).replace("T", " ").replace(/\+\d{2}:\d{2}$/, "").slice(0, 19);
 const cls = (v) => typeof v === "number" ? (v > 0 ? "pos" : v < 0 ? "neg" : "") : "";
 
 function sideTag(s) {
   const up = String(s || "").toUpperCase();
-  return `<span class="tag ${up === "LONG" ? "long" : "short"}">${up}</span>`;
+  const label = up === "LONG" ? "BUY" : "SELL";
+  return `<span class="tag ${up === "LONG" ? "long" : "short"}">${label}</span>`;
 }
 
 function renderTable(el, rows, cols, onClick, selKey, selVal) {
-  if (!rows.length) { el.innerHTML = "<tr><td class='muted' style='text-align:left'>No rows</td></tr>"; return; }
+  if (!rows.length) { el.innerHTML = "<tr><td class='muted' style='text-align:left'>No trades</td></tr>"; return; }
   el.innerHTML = "<thead><tr>" + cols.map(c => `<th>${c[1]}</th>`).join("") + "</tr></thead><tbody>" +
     rows.map((r, i) => {
       const selected = selKey && r[selKey] === selVal ? "sel" : "";
       const tds = cols.map(([k, , kind, colour]) => {
         let html;
-        if (kind === "rs") html = rsFmt(r[k]);
-        else if (kind === "r") html = rFmt(r[k]);
+        if (kind === "rs") html = rsSigned(r[k]);
+        else if (kind === "rupee") html = rsPlain(r[k]);
+        else if (kind === "pcts") html = pctSigned(r[k]);
         else if (kind === "pct") html = fmt((r[k] ?? 0) * 100, 1) + "%";
         else if (kind === "ts") html = shortTs(r[k]);
         else if (kind === "side") html = sideTag(r[k]);
@@ -205,37 +219,55 @@ function renderTable(el, rows, cols, onClick, selKey, selVal) {
   if (onClick) el.querySelectorAll("tbody tr").forEach(tr => tr.onclick = () => onClick(rows[+tr.dataset.i]));
 }
 
+function enrichTrade(t, isOpen) {
+  const invested = Number(t.qty || 0) * Number(t.entry_price || 0);
+  const pnl = isOpen ? Number(t.unrealized_pnl || 0) : Number(t.net_pnl || 0);
+  const tradeRetPct = invested > 0 ? (pnl / invested) * 100 : 0;
+  return { ...t, invested_value: invested, trade_ret_pct: tradeRetPct };
+}
+
 function renderLive() {
   if (!cachedLive) return;
   const d = cachedLive;
+  const openBal = getOpenBalance();
   const badge = $("liveBadge");
   badge.textContent = d.status === "running" ? "LIVE" : String(d.status || "idle").toUpperCase();
   badge.className = "pill " + (d.status === "running" ? "live" : d.status === "done" ? "done" : "");
-  $("liveMeta").textContent = d.run_id ? `${d.day} · run ${d.run_id.slice(0, 8)} (${d.source}) · last bar ${shortTs(d.last_bar_ts)}` : "No paper session today yet";
+  $("liveMeta").textContent = d.run_id ? `${d.day} · last update ${shortTs(d.last_bar_ts)}` : "Waiting for today's paper session";
   $("liveHealth").textContent = d.health || "";
 
   const tot = d.totals || {};
-  $("kpiTotal").textContent = rsFmt(tot.total_pnl);
-  $("kpiTotal").className = "val " + cls(tot.total_pnl);
-  $("kpiTotalR").textContent = `${rFmt(tot.total_r)} total`;
+  const totalPnl = Number(tot.total_pnl || 0);
+  const curBal = openBal + totalPnl;
+  const acctPct = (totalPnl / openBal) * 100;
 
-  $("kpiRealized").textContent = rsFmt(tot.realized_pnl);
-  $("kpiRealized").className = "val " + cls(tot.realized_pnl);
-  $("kpiCosts").textContent = `Charges & STT: ₹${fmt(tot.total_costs || 0, 0)}`;
+  $("kpiBalance").textContent = rsPlain(curBal);
+  $("kpiBalance").className = "val " + cls(totalPnl);
+  $("kpiReturn").textContent = `${pctSigned(acctPct)} on ${rsPlain(openBal)} start`;
 
-  $("kpiUnrealized").textContent = rsFmt(tot.unrealized_pnl);
-  $("kpiUnrealized").className = "val " + cls(tot.unrealized_pnl);
-  $("kpiOpenCount").textContent = `${tot.open_count || 0} open position(s)`;
+  $("kpiTotal").textContent = rsSigned(totalPnl);
+  $("kpiTotal").className = "val " + cls(totalPnl);
+  $("kpiTotalBreakdown").textContent = `${tot.wins || 0} wins · ${tot.losses || 0} losses (${fmt((tot.win_rate || 0) * 100, 1)}%)`;
 
-  $("kpiWinRate").textContent = `${fmt((tot.win_rate || 0) * 100, 1)}%`;
-  $("kpiCounts").textContent = `${tot.wins || 0}W / ${tot.losses || 0}L · ${tot.closed_count || 0} closed`;
+  $("kpiRealized").textContent = rsSigned(tot.realized_pnl || 0);
+  $("kpiRealized").className = "val " + cls(tot.realized_pnl || 0);
+  $("kpiCosts").textContent = `Brokerage & taxes: ₹${fmt(tot.total_costs || 0, 0)}`;
+
+  $("kpiUnrealized").textContent = rsSigned(tot.unrealized_pnl || 0);
+  $("kpiUnrealized").className = "val " + cls(tot.unrealized_pnl || 0);
+  $("kpiCounts").textContent = `${tot.open_count || 0} open · ${tot.closed_count || 0} closed`;
 
   $("clearStratFilter").style.display = liveFilterStrat ? "inline-block" : "none";
   $("activeFilterLabel").textContent = liveFilterStrat ? `Filtered: ${liveFilterStrat}` : "Showing all strategies";
 
+  const stratRows = (d.strategy_summary || []).map(s => ({
+    ...s,
+    acct_pct: (Number(s.total_pnl || 0) / openBal) * 100,
+  }));
+
   renderTable(
     $("liveStrategies"),
-    d.strategy_summary || [],
+    stratRows,
     [
       ["instance_id", "Strategy"],
       ["open_count", "Open", "int"],
@@ -243,11 +275,11 @@ function renderLive() {
       ["wins", "Wins", "int"],
       ["losses", "Losses", "int"],
       ["win_rate", "Win %", "pct"],
-      ["realized_pnl", "Realized ₹", "rs", 1],
-      ["unrealized_pnl", "Open MTM ₹", "rs", 1],
-      ["total_pnl", "Total Net ₹", "rs", 1],
-      ["total_r", "Total R", "r", 1],
-      ["costs", "Costs ₹", 0],
+      ["realized_pnl", "Closed P&L ₹", "rs", 1],
+      ["unrealized_pnl", "Open P&L ₹", "rs", 1],
+      ["total_pnl", "Net P&L ₹", "rs", 1],
+      ["acct_pct", "% of ₹1L", "pcts", 1],
+      ["costs", "Charges ₹", 0],
     ],
     (row) => {
       liveFilterStrat = liveFilterStrat === row.instance_id ? "" : row.instance_id;
@@ -257,66 +289,75 @@ function renderLive() {
     liveFilterStrat
   );
 
-  const openRows = (d.open_positions || []).filter(r => !liveFilterStrat || r.instance_id === liveFilterStrat);
+  const openRows = (d.open_positions || [])
+    .filter(r => !liveFilterStrat || r.instance_id === liveFilterStrat)
+    .map(r => enrichTrade(r, true));
   renderTable($("openPositions"), openRows, [
     ["instance_id", "Strategy"],
-    ["symbol", "Symbol"],
-    ["side", "Side", "side"],
+    ["symbol", "Stock"],
+    ["side", "Type", "side"],
     ["qty", "Qty", "int"],
-    ["entry_ts", "Entry", "ts"],
+    ["invested_value", "Trade Value ₹", "rupee"],
+    ["entry_ts", "Entry Time", "ts"],
     ["entry_price", "Entry ₹", 2],
-    ["ltp", "LTP ₹", 2],
+    ["ltp", "Live ₹", 2],
     ["stop", "Stop ₹", 2],
     ["target", "Target ₹", 2],
-    ["unrealized_pnl", "Unrealized ₹", "rs", 1],
-    ["unrealized_r", "Unrealized R", "r", 1],
+    ["unrealized_pnl", "Open P&L ₹", "rs", 1],
+    ["trade_ret_pct", "Return %", "pcts", 1],
   ]);
 
-  const closedRows = (d.closed_trades || []).slice().reverse().filter(r => !liveFilterStrat || r.instance_id === liveFilterStrat);
+  const closedRows = (d.closed_trades || [])
+    .slice()
+    .reverse()
+    .filter(r => !liveFilterStrat || r.instance_id === liveFilterStrat)
+    .map(r => enrichTrade(r, false));
   renderTable($("liveTrades"), closedRows, [
-    ["entry_ts", "Entry", "ts"],
-    ["exit_ts", "Exit", "ts"],
+    ["entry_ts", "Entry Time", "ts"],
+    ["exit_ts", "Exit Time", "ts"],
     ["instance_id", "Strategy"],
-    ["symbol", "Symbol"],
-    ["side", "Side", "side"],
+    ["symbol", "Stock"],
+    ["side", "Type", "side"],
     ["qty", "Qty", "int"],
+    ["invested_value", "Trade Value ₹", "rupee"],
     ["entry_price", "Entry ₹", 2],
     ["exit_price", "Exit ₹", 2],
-    ["exit_reason", "Reason"],
-    ["costs", "Costs ₹", 0],
+    ["exit_reason", "Exit Reason"],
+    ["costs", "Charges ₹", 0],
     ["net_pnl", "Net P&L ₹", "rs", 1],
-    ["r_multiple", "R", "r", 1],
+    ["trade_ret_pct", "Return %", "pcts", 1],
   ]);
 }
 
 function curve(trades) {
   const svg = $("curve"), groups = {};
-  trades.slice().sort((a, b) => a.exit_ts < b.exit_ts ? -1 : 1).forEach(t => (groups[t.instance_id] ||= []).push(t.r_multiple));
-  const series = Object.entries(groups).map(([k, rs]) => [k, rs.reduce((acc, r) => (acc.push((acc.at(-1) || 0) + r), acc), [])]);
+  trades.slice().sort((a, b) => a.exit_ts < b.exit_ts ? -1 : 1).forEach(t => (groups[t.instance_id] ||= []).push(Number(t.net_pnl || 0)));
+  const series = Object.entries(groups).map(([k, pnls]) => [k, pnls.reduce((acc, p) => (acc.push((acc.at(-1) || 0) + p), acc), [])]);
   const all = series.flatMap(s => s[1]).concat([0]), lo = Math.min(...all), hi = Math.max(...all), n = Math.max(1, ...series.map(s => s[1].length));
   const y = (v) => 210 - (v - lo) / ((hi - lo) || 1) * 200, x = (i) => i / Math.max(1, n - 1) * 1000;
   const palette = ["#d4ab4e", "#62a8e5", "#4cc38a", "#e06b6b", "#9b89e6", "#58c4c4", "#e09958", "#c2c95f", "#d66fa8", "#9aa4b2"];
   svg.innerHTML = `<line x1="0" x2="1000" y1="${y(0)}" y2="${y(0)}" stroke="#333" stroke-dasharray="4"/>` + series.map(([, pts], i) =>
     `<polyline fill="none" stroke="${palette[i % palette.length]}" stroke-width="1.8" points="${pts.map((v, j) => x(j) + "," + y(v)).join(" ")}"/>`).join("");
-  $("legend").innerHTML = series.map(([k, pts], i) => `<span style="color:${palette[i % palette.length]}">${k}: ${rFmt(pts.at(-1))}</span>`).join("");
+  $("legend").innerHTML = series.map(([k, pts], i) => `<span style="color:${palette[i % palette.length]}">${k}: ${rsSigned(pts.at(-1))}</span>`).join("");
 }
 
 function renderRunTrades() {
   const f = $("histStratFilter").value;
-  const rows = cachedRunTrades.slice(-300).reverse().filter(t => !f || t.instance_id === f);
+  const rows = cachedRunTrades.slice(-300).reverse().filter(t => !f || t.instance_id === f).map(t => enrichTrade(t, false));
   renderTable($("trades"), rows, [
-    ["entry_ts", "Entry", "ts"],
-    ["exit_ts", "Exit", "ts"],
+    ["entry_ts", "Entry Time", "ts"],
+    ["exit_ts", "Exit Time", "ts"],
     ["instance_id", "Strategy"],
-    ["symbol", "Symbol"],
-    ["side", "Side", "side"],
+    ["symbol", "Stock"],
+    ["side", "Type", "side"],
     ["qty", "Qty", "int"],
+    ["invested_value", "Trade Value ₹", "rupee"],
     ["entry_price", "Entry ₹", 2],
     ["exit_price", "Exit ₹", 2],
-    ["exit_reason", "Reason"],
-    ["costs", "Costs ₹", 0],
+    ["exit_reason", "Exit Reason"],
+    ["costs", "Charges ₹", 0],
     ["net_pnl", "Net P&L ₹", "rs", 1],
-    ["r_multiple", "R", "r", 1],
+    ["trade_ret_pct", "Return %", "pcts", 1],
   ]);
 }
 
@@ -329,6 +370,7 @@ async function loadRun(run) {
   runId = run.run_id;
   $("runlabel").textContent = `${run.data_split} ${run.period_start} .. ${run.period_end}`;
   const by = $("by").value;
+  const openBal = getOpenBalance();
   const [board, trades] = await Promise.all([
     api(`/runs/${runId}/scoreboard` + (by ? `?by=${by}` : "")),
     api(`/runs/${runId}/trades?limit=5000`),
@@ -340,16 +382,21 @@ async function loadRun(run) {
     strats.map(s => `<option value="${s}">${s}</option>`).join("");
   if (strats.includes(prevF)) $("histStratFilter").value = prevF;
 
+  const boardRows = board.map(b => ({
+    ...b,
+    acct_pct: (Number(b.total_net_pnl || 0) / openBal) * 100,
+    avg_trade_rs: b.n_trades > 0 ? Number(b.total_net_pnl || 0) / b.n_trades : 0,
+  }));
   const bcols = [["instance_id", "Strategy"]].concat(by ? [[by, by]] : []).concat([
     ["n_trades", "Trades", "int"],
     ["win_rate", "Win %", "pct"],
-    ["expectancy_r", "Exp R", "r", 1],
-    ["profit_factor", "PF", 2],
-    ["max_drawdown_r", "Max DD R", 1],
-    ["total_net_pnl", "Net ₹", "rs", 1],
-    ["cost_share", "Cost %", "pct"],
+    ["profit_factor", "Profit Factor", 2],
+    ["avg_trade_rs", "Avg P&L / Trade ₹", "rs", 1],
+    ["total_net_pnl", "Total Net P&L ₹", "rs", 1],
+    ["acct_pct", "% on Opening Bal", "pcts", 1],
+    ["cost_share", "Costs Share", "pct"],
   ]);
-  renderTable($("board"), board, bcols);
+  renderTable($("board"), boardRows, bcols);
   curve(trades);
   renderRunTrades();
   await loadRuns(false);
@@ -394,6 +441,14 @@ async function go() {
 }
 
 $("go").onclick = go;
+$("openBal").onchange = () => {
+  localStorage.setItem("tm_open_bal", String(getOpenBalance()));
+  renderLive();
+  if (runId) api("/runs?limit=100").then(rs => {
+    const found = rs.find(r => r.run_id === runId);
+    if (found) return loadRun(found);
+  }).catch(() => {});
+};
 $("clearStratFilter").onclick = () => { liveFilterStrat = ""; renderLive(); };
 $("autoRefresh").onchange = scheduleRefresh;
 $("histStratFilter").onchange = renderRunTrades;
